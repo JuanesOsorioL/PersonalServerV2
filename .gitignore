@@ -1,0 +1,72 @@
+# ── DATOS Y PERSISTENCIA (NUNCA subir a Git) ──────────────
+# BD PostgreSQL, Redis, y todos los volúmenes de contenedores
+datos/
+apis/agente/admin-agent-frontend/auth_info_baileys/
+
+# ── VARIABLES DE ENTORNO (Confidencial) ──────────────────
+# Claves API y contraseñas — NUNCA subir
+.env
+.env.local
+.env.*.local
+
+# ── DEPENDENCIAS ─────────────────────────────────────────
+node_modules/
+__pycache__/
+*.egg-info/
+venv/
+env/
+.venv
+
+# ── BUILD Y COMPILACIÓN ──────────────────────────────────
+dist/
+build/
+*.pyc
+*.pyo
+*.pyd
+.tox/
+.coverage
+htmlcov/
+
+# ── EDITOR Y IDE ──────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+*.sublime-project
+*.sublime-workspace
+
+# ── LOGS Y TEMP ───────────────────────────────────────────
+logs/
+*.log
+tmp/
+temp/
+*.tmp
+
+# ── DOCKER ────────────────────────────────────────────────
+.dockerignore
+
+# ── SISTEMA ───────────────────────────────────────────────
+.env.swp
+*.pid
+
+# ── PROYECTO ESPECÍFICO ───────────────────────────────────
+# Uploads de imágenes y archivos grandes del supermercado
+apis/supermercado/backend/uploads/
+# Base de datos SQLite local (producción usa PostgreSQL)
+apis/supermercado/backend/*.db
+# DLLs de Windows (no necesarias en Linux/servidor)
+apis/supermercado/backend/*.dll
+
+# ── GIT ───────────────────────────────────────────────────
+.git/
+.gitkeep
+
+# ── ARCHIVOS GRANDES ──────────────────────────────────────
+*.iso
+*.zip
+*.rar
+*.7z
+
