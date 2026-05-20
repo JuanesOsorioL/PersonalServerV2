@@ -262,10 +262,14 @@ services:
       context: ./apis/agente/admin-agent-frontend
       dockerfile: Dockerfile
     container_name: admin-agent-frontend
+    ports:
+      - "3002:3002"
     environment:
       AGENT_BACKEND_URL: "http://admin-agent-backend:8002"
       SUPERMERCADO_BACKEND_URL: "http://supermercado-backend:8000"
       SUPERMERCADO_CONTAINER: "supermercado-backend"
+      BOT_PORT: "3002"
+      WUD_NOTIFICATION_NUMBER: "${WUD_NOTIFICATION_NUMBER}"
     volumes:
       - ./apis/agente/admin-agent-frontend/auth_info_baileys:/app/auth_info_baileys
       - /var/run/docker.sock:/var/run/docker.sock
