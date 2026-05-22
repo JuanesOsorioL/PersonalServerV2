@@ -1,0 +1,37 @@
+# Core
+python-dotenv==1.0.0
+pyquotex @ git+https://github.com/cleitonleonel/pyquotex.git
+requests==2.31.0
+websocket-client==1.6.4
+
+# Data Analysis
+pandas==2.1.1
+numpy==1.26.0
+ta==0.11.0
+
+# Database
+sqlalchemy==2.0.21
+sqlite-utils==3.34.0
+
+# Telegram Bot
+python-telegram-bot==20.3
+
+# Logging
+python-json-logger==2.0.7
+
+# Testing
+pytest==7.4.2
+pytest-cov==4.1.0
+
+# Development
+black==23.9.1
+flake8==6.1.0
+mypy==1.5.1
+
+# Optional: Backtesting
+backtrader==1.9.78.123
+yfinance==0.2.50
+
+# Optional: Advanced charting
+matplotlib==3.8.0
+plotly==5.18.0
