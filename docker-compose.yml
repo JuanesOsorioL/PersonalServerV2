@@ -256,6 +256,31 @@ services:
       retries: 3
       start_period: 40s
 
+  # ── Vuelos - Backend (búsqueda y monitoreo) ─────────
+  flights-backend:
+    build:
+      context: ./apis/vuelos/backend
+      dockerfile: Dockerfile
+    container_name: flights-backend
+    ports:
+      - "8003:8003"
+    environment:
+      PYTHONUNBUFFERED: "1"
+      DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}"
+      REDIS_URL: "redis://redis:6379/0"
+    networks:
+      - red-principal
+    restart: unless-stopped
+    depends_on:
+      - postgres
+      - redis
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
   # ── Agente IA - Frontend (WhatsApp Bot) ─────────────
   admin-agent-frontend:
     build:
@@ -268,6 +293,8 @@ services:
       AGENT_BACKEND_URL: "http://admin-agent-backend:8002"
       SUPERMERCADO_BACKEND_URL: "http://supermercado-backend:8000"
       SUPERMERCADO_CONTAINER: "supermercado-backend"
+      FLIGHTS_BACKEND_URL: "http://flights-backend:8003"
+      REDIS_URL: "redis://redis:6379/0"
       BOT_PORT: "3002"
       WUD_NOTIFICATION_NUMBER: "${WUD_NOTIFICATION_NUMBER}"
     volumes:
@@ -277,6 +304,8 @@ services:
       - red-principal
     depends_on:
       admin-agent-backend:
+        condition: service_healthy
+      flights-backend:
         condition: service_healthy
     restart: unless-stopped
     stdin_open: true

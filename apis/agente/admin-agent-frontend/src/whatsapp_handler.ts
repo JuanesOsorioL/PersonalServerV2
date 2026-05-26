@@ -294,6 +294,8 @@ class WhatsAppHandler {
   private BACKEND_BASE_URL: string = process.env.SUPERMERCADO_BACKEND_URL || "http://supermercado-backend:8000";
   private AGENT_BACKEND_URL: string = process.env.AGENT_BACKEND_URL || "http://admin-agent-backend:8002";
   private SUPERMERCADO_CONTAINER: string = process.env.SUPERMERCADO_CONTAINER || "supermercado-backend";
+  private FLIGHTS_BACKEND_URL: string = process.env.FLIGHTS_BACKEND_URL || "http://flights-backend:8003";
+  private REDIS_URL: string = process.env.REDIS_URL || "redis://redis:6379/0";
 
   private sock!: WASocket;
   private qrAttempts = 0;
@@ -305,7 +307,9 @@ class WhatsAppHandler {
   private activeSessions: Map<string, ActiveSession> = new Map();
   private shoppingListMode: Map<string, string[]> = new Map();
   private promoCheckStarted = false;
+  private flightsListenerStarted = false;
   private userMode = new Map<string, "agent" | "supermercado">();
+  private flightsDeleteConfirm = new Map<string, boolean>();
 
   constructor() {
     this.saveCreds = async () => {};
@@ -1724,6 +1728,10 @@ class WhatsAppHandler {
         }
 
         if (mode === "agent") {
+          // ── VUELOS COMMANDS ────────────────────────────────────
+          if (await this.handleFlightCommand(jid, rawText, rawLower)) continue;
+          // ── END VUELOS COMMANDS ────────────────────────────────
+
           if (rawText.trim()) {
             try {
               const res = await axios.post(`${this.AGENT_BACKEND_URL}/api/chat`, null, {
@@ -1799,6 +1807,10 @@ class WhatsAppHandler {
         this.promoCheckStarted = true;
         this.scheduleDailyPromoCheck();
       }
+      if (!this.flightsListenerStarted) {
+        this.flightsListenerStarted = true;
+        this.startFlightNotificationsListener();
+      }
     }
     if (connection === "close") await this.onConnectionUpdateClose(lastDisconnect);
   }
@@ -1846,6 +1858,303 @@ class WhatsAppHandler {
     if (existsSync(fullPath)) {
       rmSync(fullPath, { recursive: true, force: true });
     }
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // VUELOS - FLIGHT SEARCH INTEGRATION
+  // ═══════════════════════════════════════════════════════════════
+
+  private parseFlightRequest(text: string): { origin: string; destination: string; departure: string; returnDate: string } | null {
+    // Patrones: "buscar vuelos de MDE a BOG del 15 de junio al 22 de junio"
+    // "vuelos MDE BOG 2026-06-15 2026-06-22"
+    // "buscar vuelo de Medellín a Bogotá salida 15 junio regreso 22 junio"
+
+    const iataPattern = /\b([A-Z]{3})\b/g;
+    const iataCodes = text.toUpperCase().match(iataPattern);
+
+    // Extract IATA codes
+    const dateIsoPattern = /(\d{4}-\d{2}-\d{2})/g;
+    const isoDateMatches = text.match(dateIsoPattern);
+
+    if (iataCodes && iataCodes.length >= 2 && isoDateMatches && isoDateMatches.length >= 2) {
+      return {
+        origin: iataCodes[0],
+        destination: iataCodes[1],
+        departure: isoDateMatches[0],
+        returnDate: isoDateMatches[1],
+      };
+    }
+
+    // Fallback: extract month names in Spanish
+    const monthMap: Record<string, string> = {
+      enero: "01", febrero: "02", marzo: "03", abril: "04",
+      mayo: "05", junio: "06", julio: "07", agosto: "08",
+      septiembre: "09", octubre: "10", noviembre: "11", diciembre: "12",
+    };
+
+    const year = new Date().getFullYear();
+    const monthPatterns = Object.keys(monthMap).join("|");
+    const datePattern = new RegExp(`(\\d{1,2})\\s+(?:de\\s+)?(${monthPatterns})`, "gi");
+    const dateMatches = [...text.matchAll(datePattern)];
+
+    if (iataCodes && iataCodes.length >= 2 && dateMatches.length >= 2) {
+      const buildDate = (match: RegExpMatchArray) => {
+        const day = match[1].padStart(2, "0");
+        const month = monthMap[match[2].toLowerCase()];
+        return `${year}-${month}-${day}`;
+      };
+
+      return {
+        origin: iataCodes[0],
+        destination: iataCodes[1],
+        departure: buildDate(dateMatches[0]),
+        returnDate: buildDate(dateMatches[1]),
+      };
+    }
+
+    return null;
+  }
+
+  private formatFlightResults(data: any): string {
+    const lines: string[] = [];
+    const search = data;
+    const recommended: any[] = search.recommended_flights || [];
+    const all: any[] = search.all_flights || [];
+
+    lines.push(`✈️ *VUELOS: ${search.origin} → ${search.destination}*`);
+    lines.push(`📅 ${search.departure_date} → ${search.return_date}`);
+    lines.push(`🔢 Total encontrados: ${search.total_found || 0}\n`);
+
+    if (recommended.length > 0) {
+      lines.push("🏆 *RECOMENDADOS:*");
+      recommended.slice(0, 3).forEach((f: any, i: number) => {
+        const duration = `${Math.floor(f.duration_minutes / 60)}h ${f.duration_minutes % 60}m`;
+        const stops = f.stops === 0 ? "Directo" : `${f.stops} escala(s)`;
+        const medal = i === 0 ? "🥇" : i === 1 ? "🥈" : "🥉";
+        lines.push(`${medal} *${f.airline}* $${f.price.toLocaleString()}`);
+        lines.push(`   📊 ${stops} | ⏱ ${duration} | Score: ${f.score?.toFixed(1)}/100`);
+        if (f.price_history?.length > 1) {
+          const first = f.price_history[0];
+          const last = f.price_history[f.price_history.length - 1];
+          const diff = first.price - last.price;
+          const trend = diff > 0 ? `↓ $${diff.toLocaleString()}` : diff < 0 ? `↑ $${Math.abs(diff).toLocaleString()}` : "Sin cambios";
+          lines.push(`   📈 Historial: $${first.price.toLocaleString()} → $${last.price.toLocaleString()} ${trend}`);
+        }
+      });
+    } else {
+      lines.push("⚠️ Aún no hay recomendados (el sistema está analizando)");
+    }
+
+    if (all.length > 0) {
+      lines.push(`\n📋 *TODOS LOS VUELOS (${all.length}):*`);
+      all.slice(0, 5).forEach((f: any, i: number) => {
+        const duration = `${Math.floor(f.duration_minutes / 60)}h ${f.duration_minutes % 60}m`;
+        const stops = f.stops === 0 ? "0 esc" : `${f.stops} esc`;
+        lines.push(`${i + 1}. ${f.airline} $${f.price.toLocaleString()} (${stops}, ${duration})`);
+      });
+      if (all.length > 5) lines.push(`   ... y ${all.length - 5} más`);
+    }
+
+    lines.push(`\n⏰ Actualización: ${new Date().toLocaleTimeString("es-CO")}`);
+    lines.push(`💡 Escribe */historial_vuelos ${search.search_id}* para ver historial`);
+    lines.push(`🗑 Escribe */limpiar_vuelo ${search.search_id}* para borrar esta búsqueda`);
+
+    return lines.join("\n");
+  }
+
+  async handleFlightCommand(jid: string, rawText: string, rawLower: string): Promise<boolean> {
+    // ── SEARCH: "buscar vuelos" ─────────────────────────────
+    if (rawLower.startsWith("buscar vuelo") || rawLower.startsWith("buscar vuelos")) {
+      const parsed = this.parseFlightRequest(rawText);
+      if (!parsed) {
+        await this.sock.sendMessage(jid, {
+          text: "✈️ No pude entender la búsqueda. Formato:\n*buscar vuelos MDE BOG 2026-06-15 2026-06-22*\no\n*buscar vuelos de MDE a BOG del 15 de junio al 22 de junio*",
+        });
+        return true;
+      }
+
+      await this.sock.sendMessage(jid, {
+        text: `✈️ Iniciando búsqueda...\n📍 ${parsed.origin} → ${parsed.destination}\n📅 ${parsed.departure} → ${parsed.returnDate}`,
+      });
+
+      try {
+        const res = await axios.post(`${this.FLIGHTS_BACKEND_URL}/api/flights/search`, {
+          user_id: jid,
+          origin: parsed.origin,
+          destination: parsed.destination,
+          departure_date: parsed.departure,
+          return_date: parsed.returnDate,
+        });
+
+        const searchId = res.data.search_id;
+        const found = res.data.found || 0;
+        let msg = `✅ Búsqueda #${searchId} creada. Encontrados: *${found} vuelos*.\n`;
+        if (res.data.cheapest) {
+          const c = res.data.cheapest;
+          msg += `\n💰 Más barato ahora: *${c.airline}* $${c.price?.toLocaleString?.() || c.price}`;
+        }
+        msg += `\n\n🔄 El sistema buscará automáticamente a las 2, 5, 8, 11, 14, 17, 20 y 23h.`;
+        msg += `\n\n📊 Ver resultados: */ver_vuelos ${searchId}*`;
+        await this.sock.sendMessage(jid, { text: msg });
+      } catch (err: any) {
+        const detail = err?.response?.data?.detail || err?.message || "Error desconocido";
+        await this.sock.sendMessage(jid, { text: `❌ Error al buscar vuelos: ${detail}` });
+      }
+      return true;
+    }
+
+    // ── VIEW RESULTS: "/ver_vuelos 42" ─────────────────────
+    const verMatch = rawLower.match(/^\/ver_vuelos\s+(\d+)$/);
+    if (verMatch) {
+      const searchId = verMatch[1];
+      try {
+        const res = await axios.get(`${this.FLIGHTS_BACKEND_URL}/api/flights/results/${searchId}`);
+        await this.sock.sendMessage(jid, { text: this.formatFlightResults(res.data) });
+      } catch {
+        await this.sock.sendMessage(jid, { text: `❌ No se encontró la búsqueda #${searchId}.` });
+      }
+      return true;
+    }
+
+    // ── HISTORY: "/historial_vuelos 42" ─────────────────────
+    const histMatch = rawLower.match(/^\/historial_vuelos\s+(\d+)$/);
+    if (histMatch) {
+      const searchId = histMatch[1];
+      try {
+        const res = await axios.get(`${this.FLIGHTS_BACKEND_URL}/api/flights/recommendations/${searchId}`);
+        const recs: any[] = res.data.recommendations || [];
+        if (!recs.length) {
+          await this.sock.sendMessage(jid, { text: `📊 Sin recomendados aún para búsqueda #${searchId}.` });
+          return true;
+        }
+
+        const lines = [`📈 *HISTORIAL DE PRECIOS - Búsqueda #${searchId}*\n`];
+        recs.forEach((r: any) => {
+          lines.push(`${r.rank_position}. *${r.airline}* (Score: ${r.score?.toFixed(1)})`);
+          r.price_history?.slice(-5).forEach((h: any) => {
+            lines.push(`   ${h.date}: $${h.price.toLocaleString()}`);
+          });
+          lines.push("");
+        });
+
+        await this.sock.sendMessage(jid, { text: lines.join("\n") });
+      } catch {
+        await this.sock.sendMessage(jid, { text: `❌ Error obteniendo historial #${searchId}.` });
+      }
+      return true;
+    }
+
+    // ── LIST SEARCHES: "/mis_vuelos" ───────────────────────
+    if (rawLower === "/mis_vuelos") {
+      try {
+        const res = await axios.get(`${this.FLIGHTS_BACKEND_URL}/api/flights/search`, {
+          params: { user_id: jid },
+        });
+        const searches: any[] = res.data || [];
+        if (!searches.length) {
+          await this.sock.sendMessage(jid, { text: "✈️ No tienes búsquedas activas." });
+          return true;
+        }
+
+        const lines = [`✈️ *TUS BÚSQUEDAS ACTIVAS (${searches.length}):*\n`];
+        searches.forEach((s: any) => {
+          lines.push(`• #${s.id}: ${s.origin} → ${s.destination} (${s.departure_date} - ${s.return_date})`);
+          lines.push(`  Ver: */ver_vuelos ${s.id}* | Borrar: */limpiar_vuelo ${s.id}*`);
+        });
+
+        await this.sock.sendMessage(jid, { text: lines.join("\n") });
+      } catch {
+        await this.sock.sendMessage(jid, { text: "❌ Error listando búsquedas." });
+      }
+      return true;
+    }
+
+    // ── DELETE SINGLE: "/limpiar_vuelo 42" ────────────────
+    const limpiarMatch = rawLower.match(/^\/limpiar_vuelo\s+(\d+)$/);
+    if (limpiarMatch) {
+      const searchId = limpiarMatch[1];
+      try {
+        await axios.delete(`${this.FLIGHTS_BACKEND_URL}/api/flights/search/${searchId}`);
+        await this.sock.sendMessage(jid, {
+          text: `✅ Búsqueda #${searchId} eliminada. Ya puedes iniciar una nueva.\n\nIniciar búsqueda: *buscar vuelos MDE BOG 2026-06-15 2026-06-22*`,
+        });
+      } catch {
+        await this.sock.sendMessage(jid, { text: `❌ Error al eliminar búsqueda #${searchId}.` });
+      }
+      return true;
+    }
+
+    // ── DELETE ALL: "/reset_vuelos" ────────────────────────
+    if (rawLower === "/reset_vuelos") {
+      if (!this.flightsDeleteConfirm.get(jid)) {
+        this.flightsDeleteConfirm.set(jid, true);
+        await this.sock.sendMessage(jid, {
+          text: "⚠️ Esto borrará *TODAS* tus búsquedas de vuelos. Escribe */reset_vuelos* de nuevo para confirmar.",
+        });
+        setTimeout(() => this.flightsDeleteConfirm.delete(jid), 30000);
+        return true;
+      }
+
+      this.flightsDeleteConfirm.delete(jid);
+      try {
+        const res = await axios.delete(`${this.FLIGHTS_BACKEND_URL}/api/flights/search/all`, {
+          params: { user_id: jid },
+        });
+        await this.sock.sendMessage(jid, {
+          text: `✅ ${res.data.count || 0} búsqueda(s) eliminadas. Sistema listo para nueva búsqueda.`,
+        });
+      } catch {
+        await this.sock.sendMessage(jid, { text: "❌ Error al limpiar búsquedas." });
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  private startFlightNotificationsListener(): void {
+    const redisLib = (() => {
+      try { return require("redis"); } catch { return null; }
+    })();
+
+    if (!redisLib) {
+      console.warn("[FLIGHTS] redis npm not installed — notifications disabled.");
+      return;
+    }
+
+    const client = redisLib.createClient({ url: this.REDIS_URL });
+
+    client.on("error", (err: any) => console.error("[FLIGHTS REDIS]", err?.message));
+
+    const listen = async () => {
+      try {
+        await client.connect();
+        console.log("[FLIGHTS] Redis notifications listener started");
+
+        while (true) {
+          try {
+            const item = await client.blPop("flight_notifications", 10);
+            if (!item) continue;
+
+            const notification = JSON.parse(item.element);
+            const userId: string = notification.user_id;
+            const message: string = notification.message;
+
+            if (userId && message && this.sock) {
+              await this.sock.sendMessage(userId, { text: message });
+              console.log(`[FLIGHTS] Notification sent to ${userId.split("@")[0]}`);
+            }
+          } catch (innerErr: any) {
+            console.error("[FLIGHTS] Notification error:", innerErr?.message);
+            await new Promise(r => setTimeout(r, 3000));
+          }
+        }
+      } catch (err: any) {
+        console.error("[FLIGHTS] Redis connection failed:", err?.message);
+      }
+    };
+
+    listen();
   }
 }
 
