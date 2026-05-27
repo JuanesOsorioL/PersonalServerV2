@@ -63,17 +63,24 @@ class ScraperService:
         """Return mock flight data for MVP testing"""
 
         now = datetime.utcnow()
-        mock_airlines = ["Viva Air", "Avianca", "LATAM", "Spirit", "Frontier"]
+        # Aerolíneas que operan rutas domésticas en Colombia
+        mock_airlines = [
+            {"name": "JetSmart",  "base_price": 68000,  "duration": 50,  "stops": 0},
+            {"name": "Viva Air",  "base_price": 72000,  "duration": 45,  "stops": 0},
+            {"name": "Wingo",     "base_price": 79000,  "duration": 55,  "stops": 0},
+            {"name": "Avianca",   "base_price": 88000,  "duration": 50,  "stops": 0},
+            {"name": "LATAM",     "base_price": 94000,  "duration": 60,  "stops": 1},
+        ]
         flights = []
 
         for i, airline in enumerate(mock_airlines):
             flights.append({
-                "airline": airline,
+                "airline": airline["name"],
                 "departure_time": f"2026-06-15T{7 + i:02d}:45:00",
-                "arrival_time": f"2026-06-15T{8 + i:02d}:30:00",
-                "stops": i % 2,
-                "duration_minutes": 45 + (i * 15),
-                "price": 72000 + (i * 5500),
+                "arrival_time": f"2026-06-15T{8 + i:02d}:{35 + (i * 5) % 60:02d}:00",
+                "stops": airline["stops"],
+                "duration_minutes": airline["duration"],
+                "price": airline["base_price"],
                 "currency": "COP",
             })
 
@@ -85,6 +92,8 @@ class ScraperService:
             "skyscanner": f"https://www.skyscanner.com.co/transport/flights/{origin}/{destination}/{departure_date}",
             "kayak": f"https://www.kayak.com.co/flights/{origin}-{destination}/{departure_date}",
             "aviasales": f"https://www.aviasales.com/?marker=227&currency=COP&origin={origin}&destination={destination}&departure_date={departure_date}",
+            "jetsmart": f"https://jetsmart.com/co/es/vuelos/{origin.lower()}/{destination.lower()}/{departure_date}/",
+            "wingo": f"https://www.wingo.com/es/vuelos/{origin}/{destination}/{departure_date}/",
         }
         return urls
 
