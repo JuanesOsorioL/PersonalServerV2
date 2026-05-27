@@ -297,7 +297,7 @@ class WhatsAppHandler {
   private FLIGHTS_BACKEND_URL: string = process.env.FLIGHTS_BACKEND_URL || "http://flights-backend:8003";
   private REDIS_URL: string = process.env.REDIS_URL || "redis://redis:6379/0";
 
-  private sock!: WASocket;
+  sock!: WASocket;
   private qrAttempts = 0;
   private readonly maxQrAttempts = 3;
   private saveCreds: () => Promise<void> | null;
@@ -1779,7 +1779,7 @@ class WhatsAppHandler {
       process.exit(1);
       return;
     }
-    QRCode.toString(qr, { type: "terminal", small: true }, (err, url) => {
+    QRCode.toString(qr, { type: "terminal", small: true }, (err: Error | null, url: string) => {
       if (err) return;
       console.log(url);
       console.log(`Escanea el QR (${this.qrAttempts}/${this.maxQrAttempts})`);
