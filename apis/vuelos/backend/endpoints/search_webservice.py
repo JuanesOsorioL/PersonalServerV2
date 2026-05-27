@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_
+from sqlalchemy import select, delete, and_
 from datetime import datetime, date
 import logging
 
@@ -182,6 +182,47 @@ async def list_searches(
             detail="Error retrieving searches",
         )
 
+@router.delete("/search/all")
+async def delete_all_searches(
+    user_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete all searches for a user — MUST be defined before /search/{search_id}"""
+
+    try:
+        # Get all search IDs for this user
+        result = await db.execute(
+            select(FlightSearch.id).where(FlightSearch.user_id == user_id)
+        )
+        search_ids = result.scalars().all()
+
+        if not search_ids:
+            return {"message": "No searches found", "count": 0}
+
+        # Delete price histories → recommendations → results → searches (order matters)
+        result_ids_q = await db.execute(
+            select(FlightResult.id).where(FlightResult.search_id.in_(search_ids))
+        )
+        result_ids = result_ids_q.scalars().all()
+
+        if result_ids:
+            await db.execute(delete(PriceHistory).where(PriceHistory.result_id.in_(result_ids)))
+
+        await db.execute(delete(FlightRecommendation).where(FlightRecommendation.search_id.in_(search_ids)))
+        await db.execute(delete(FlightResult).where(FlightResult.search_id.in_(search_ids)))
+        await db.execute(delete(FlightSearch).where(FlightSearch.id.in_(search_ids)))
+        await db.commit()
+
+        return {"message": f"All searches deleted", "count": len(search_ids)}
+
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Error deleting all searches: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Error deleting searches",
+        )
+
 @router.delete("/search/{search_id}")
 async def delete_search(
     search_id: int,
@@ -190,7 +231,6 @@ async def delete_search(
     """Delete a specific search and all related data"""
 
     try:
-        # Get search
         result = await db.execute(
             select(FlightSearch).where(FlightSearch.id == search_id)
         )
@@ -202,23 +242,18 @@ async def delete_search(
                 detail=f"Search {search_id} not found",
             )
 
-        # Delete related data (cascade)
-        await db.execute(
-            select(FlightRecommendation).where(FlightRecommendation.search_id == search_id)
-        )
-        # Get flight result IDs first
-        result_ids = await db.execute(
+        # Get result IDs first
+        result_ids_q = await db.execute(
             select(FlightResult.id).where(FlightResult.search_id == search_id)
         )
-        result_ids = result_ids.scalars().all()
+        result_ids = result_ids_q.scalars().all()
 
-        # Delete price histories
-        for result_id in result_ids:
-            await db.execute(
-                select(PriceHistory).where(PriceHistory.result_id == result_id)
-            )
+        # Delete in order: price_history → recommendations → results → search
+        if result_ids:
+            await db.execute(delete(PriceHistory).where(PriceHistory.result_id.in_(result_ids)))
 
-        # Delete search (cascade should handle the rest)
+        await db.execute(delete(FlightRecommendation).where(FlightRecommendation.search_id == search_id))
+        await db.execute(delete(FlightResult).where(FlightResult.search_id == search_id))
         await db.delete(search)
         await db.commit()
 
@@ -232,32 +267,4 @@ async def delete_search(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error deleting search",
-        )
-
-@router.delete("/search/all")
-async def delete_all_searches(
-    user_id: str,
-    db: AsyncSession = Depends(get_db),
-):
-    """Delete all searches for a user"""
-
-    try:
-        result = await db.execute(
-            select(FlightSearch).where(FlightSearch.user_id == user_id)
-        )
-        searches = result.scalars().all()
-
-        for search in searches:
-            await db.delete(search)
-
-        await db.commit()
-
-        return {"message": f"All searches for user {user_id} deleted successfully", "count": len(searches)}
-
-    except Exception as e:
-        await db.rollback()
-        logger.error(f"Error deleting all searches: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Error deleting searches",
         )
