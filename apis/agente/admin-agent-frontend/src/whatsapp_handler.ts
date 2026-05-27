@@ -1865,54 +1865,115 @@ class WhatsAppHandler {
   // ═══════════════════════════════════════════════════════════════
 
   private parseFlightRequest(text: string): { origin: string; destination: string; departure: string; returnDate: string } | null {
-    // Patrones: "buscar vuelos de MDE a BOG del 15 de junio al 22 de junio"
-    // "vuelos MDE BOG 2026-06-15 2026-06-22"
-    // "buscar vuelo de Medellín a Bogotá salida 15 junio regreso 22 junio"
 
-    const iataPattern = /\b([A-Z]{3})\b/g;
-    const iataCodes = text.toUpperCase().match(iataPattern);
+    // ── 1. Mapa ciudad → IATA ──────────────────────────────────────
+    const cityToIATA: Record<string, string> = {
+      // Colombia
+      "medellin": "MDE", "medellín": "MDE", "mde": "MDE",
+      "bogota": "BOG", "bogotá": "BOG", "bog": "BOG",
+      "cartagena": "CTG", "ctg": "CTG",
+      "cali": "CLO", "clo": "CLO",
+      "barranquilla": "BAQ", "baq": "BAQ",
+      "bucaramanga": "BGA", "bga": "BGA",
+      "pereira": "PEI", "pei": "PEI",
+      "san andres": "ADZ", "san andrés": "ADZ", "adz": "ADZ",
+      "cucuta": "CUC", "cúcuta": "CUC", "cuc": "CUC",
+      "manizales": "MZL", "mzl": "MZL",
+      "armenia": "AXM", "axm": "AXM",
+      "pasto": "PSO", "pso": "PSO",
+      "neiva": "NVA", "nva": "NVA",
+      "santa marta": "SMR", "smr": "SMR",
+      "monteria": "MTR", "montería": "MTR", "mtr": "MTR",
+      "villavicencio": "VVC", "vvc": "VVC",
+      "ibague": "IBE", "ibagué": "IBE", "ibe": "IBE",
+      "leticia": "LET", "let": "LET",
+      "riohacha": "RCH", "rch": "RCH",
+      "valledupar": "VUP", "vup": "VUP",
+      // Internacional frecuente
+      "miami": "MIA", "mia": "MIA",
+      "cancun": "CUN", "cancún": "CUN", "cun": "CUN",
+      "madrid": "MAD", "mad": "MAD",
+      "lima": "LIM", "lim": "LIM",
+      "buenos aires": "EZE", "eze": "EZE",
+      "mexico": "MEX", "méxico": "MEX", "ciudad de mexico": "MEX", "ciudad de méxico": "MEX", "mex": "MEX",
+      "new york": "JFK", "nueva york": "JFK", "jfk": "JFK",
+      "panama": "PTY", "panamá": "PTY", "pty": "PTY",
+      "quito": "UIO", "uio": "UIO",
+      "guayaquil": "GYE", "gye": "GYE",
+    };
 
-    // Extract IATA codes
-    const dateIsoPattern = /(\d{4}-\d{2}-\d{2})/g;
-    const isoDateMatches = text.match(dateIsoPattern);
+    const normalize = (s: string) =>
+      s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
 
-    if (iataCodes && iataCodes.length >= 2 && isoDateMatches && isoDateMatches.length >= 2) {
-      return {
-        origin: iataCodes[0],
-        destination: iataCodes[1],
-        departure: isoDateMatches[0],
-        returnDate: isoDateMatches[1],
-      };
-    }
+    const resolveCity = (name: string): string | null => {
+      const n = normalize(name.trim());
+      // Búsqueda exacta normalizada
+      for (const [k, v] of Object.entries(cityToIATA)) {
+        if (normalize(k) === n) return v;
+      }
+      // Búsqueda parcial
+      for (const [k, v] of Object.entries(cityToIATA)) {
+        if (n.includes(normalize(k)) || normalize(k).includes(n)) return v;
+      }
+      // Si ya es un código IATA de 3 letras → devolver en mayúsculas
+      if (/^[a-z]{3}$/i.test(n)) return n.toUpperCase();
+      return null;
+    };
 
-    // Fallback: extract month names in Spanish
+    // ── 2. Extraer fechas ──────────────────────────────────────────
     const monthMap: Record<string, string> = {
       enero: "01", febrero: "02", marzo: "03", abril: "04",
       mayo: "05", junio: "06", julio: "07", agosto: "08",
-      septiembre: "09", octubre: "10", noviembre: "11", diciembre: "12",
+      septiembre: "09", setiembre: "09", octubre: "10", noviembre: "11", diciembre: "12",
+    };
+    const year = new Date().getFullYear();
+
+    const extractDates = (t: string): [string, string] | null => {
+      // Formato ISO: 2026-06-05
+      const iso = t.match(/(\d{4}-\d{2}-\d{2})/g);
+      if (iso && iso.length >= 2) return [iso[0], iso[1]];
+
+      // Formato español: "5 de junio" / "5 junio"
+      const mKeys = Object.keys(monthMap).join("|");
+      const dateRe = new RegExp(`(\\d{1,2})\\s+(?:de\\s+)?(${mKeys})`, "gi");
+      const matches = [...t.matchAll(dateRe)];
+      if (matches.length >= 2) {
+        const build = (m: RegExpMatchArray) =>
+          `${year}-${monthMap[m[2].toLowerCase()]}-${m[1].padStart(2, "0")}`;
+        return [build(matches[0]), build(matches[1])];
+      }
+      return null;
     };
 
-    const year = new Date().getFullYear();
-    const monthPatterns = Object.keys(monthMap).join("|");
-    const datePattern = new RegExp(`(\\d{1,2})\\s+(?:de\\s+)?(${monthPatterns})`, "gi");
-    const dateMatches = [...text.matchAll(datePattern)];
+    // ── 3. Extraer origen y destino ────────────────────────────────
+    let origin: string | null = null;
+    let destination: string | null = null;
 
-    if (iataCodes && iataCodes.length >= 2 && dateMatches.length >= 2) {
-      const buildDate = (match: RegExpMatchArray) => {
-        const day = match[1].padStart(2, "0");
-        const month = monthMap[match[2].toLowerCase()];
-        return `${year}-${month}-${day}`;
-      };
-
-      return {
-        origin: iataCodes[0],
-        destination: iataCodes[1],
-        departure: buildDate(dateMatches[0]),
-        returnDate: buildDate(dateMatches[1]),
-      };
+    // Patrón "de [ciudad/IATA] a [ciudad/IATA]"
+    const cityRe = /(?:de|desde)\s+([a-záéíóúüñ\s]{2,25?})\s+(?:a|hasta|hacia)\s+([a-záéíóúüñ\s]{2,25?})(?=\s+(?:del?|el|para|los?|\d)|$)/i;
+    const cityMatch = text.match(cityRe);
+    if (cityMatch) {
+      origin = resolveCity(cityMatch[1]);
+      destination = resolveCity(cityMatch[2]);
     }
 
-    return null;
+    // Si no hubo match de ciudades, intentar códigos IATA directos
+    if (!origin || !destination) {
+      const NON_IATA = new Set(["DEL", "LOS", "LAS", "POR", "CON", "QUE", "MAS", "UNA", "DOS", "TRES", "AL", "DEL", "EL"]);
+      const codes = (text.toUpperCase().match(/\b([A-Z]{3})\b/g) || []).filter(c => !NON_IATA.has(c));
+      if (codes.length >= 2) {
+        origin = origin || codes[0];
+        destination = destination || codes[1];
+      }
+    }
+
+    if (!origin || !destination) return null;
+
+    // ── 4. Ensamblar resultado ─────────────────────────────────────
+    const dates = extractDates(text);
+    if (!dates) return null;
+
+    return { origin, destination, departure: dates[0], returnDate: dates[1] };
   }
 
   private formatFlightResults(data: any): string {
