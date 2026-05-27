@@ -1779,7 +1779,7 @@ class WhatsAppHandler {
       process.exit(1);
       return;
     }
-    QRCode.toString(qr, { type: "terminal", small: true }, (err: Error | null, url: string) => {
+    QRCode.toString(qr, { type: "terminal", small: true }, (err: Error | null | undefined, url: string) => {
       if (err) return;
       console.log(url);
       console.log(`Escanea el QR (${this.qrAttempts}/${this.maxQrAttempts})`);
