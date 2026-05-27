@@ -1964,11 +1964,12 @@ class WhatsAppHandler {
 
   async handleFlightCommand(jid: string, rawText: string, rawLower: string): Promise<boolean> {
     // ── SEARCH: "buscar vuelos" ─────────────────────────────
-    if (rawLower.startsWith("buscar vuelo") || rawLower.startsWith("buscar vuelos")) {
+    const flightTriggers = ["buscar vuelo", "busca vuelo", "busca vuelos", "buscar vuelos", "vuelos de ", "vuelo de "];
+    if (flightTriggers.some(t => rawLower.startsWith(t))) {
       const parsed = this.parseFlightRequest(rawText);
       if (!parsed) {
         await this.sock.sendMessage(jid, {
-          text: "✈️ No pude entender la búsqueda. Formato:\n*buscar vuelos MDE BOG 2026-06-15 2026-06-22*\no\n*buscar vuelos de MDE a BOG del 15 de junio al 22 de junio*",
+          text: "✈️ No pude entender la búsqueda. Usa el formato:\n\n*busca vuelos MDE CTG 2026-06-05 2026-06-07*\n\no en español:\n*busca vuelos de Medellín a Cartagena del 5 de junio al 7 de junio*",
         });
         return true;
       }
