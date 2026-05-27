@@ -1950,7 +1950,10 @@ class WhatsAppHandler {
     let destination: string | null = null;
 
     // Patrón "de [ciudad/IATA] a [ciudad/IATA]"
-    const cityRe = /(?:de|desde)\s+([a-záéíóúüñ\s]{2,25?})\s+(?:a|hasta|hacia)\s+([a-záéíóúüñ\s]{2,25?})(?=\s+(?:del?|el|para|los?|\d)|$)/i;
+    // Nota: NO incluir \s en la clase de caracteres — rompe el parser cuando hay
+    // palabras de fecha después (ej: "cartagena del 5 junio" se captura entero).
+    // La búsqueda parcial en resolveCity maneja ciudades de 2 palabras (ej: "santa"→SMR).
+    const cityRe = /(?:de|desde)\s+([\wÀ-ɏ]{2,25})\s+(?:a|hasta|hacia)\s+([\wÀ-ɏ]{2,25})/i;
     const cityMatch = text.match(cityRe);
     if (cityMatch) {
       origin = resolveCity(cityMatch[1]);
