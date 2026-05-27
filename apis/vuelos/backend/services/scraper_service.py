@@ -1,10 +1,57 @@
 import httpx
 import logging
-from datetime import datetime
+import random
+from datetime import datetime, timedelta
 from typing import List, Optional
-import asyncio
 
 logger = logging.getLogger(__name__)
+
+# ── Aeropuertos colombianos (IATA) ────────────────────────────────────────────
+# Usados para detectar si la ruta es doméstica o internacional
+COLOMBIAN_AIRPORTS = {
+    "MDE", "BOG", "CTG", "CLO", "BAQ", "BGA", "PEI", "ADZ",
+    "CUC", "MZL", "AXM", "PSO", "NVA", "SMR", "MTR", "VVC",
+    "IBE", "LET", "RCH", "VUP",
+}
+
+# ── Aerolíneas domésticas Colombia ────────────────────────────────────────────
+# Operan rutas entre aeropuertos colombianos.
+# Nota: Viva Air cesó operaciones el 28 mayo 2023 (quiebra).
+DOMESTIC_AIRLINES = [
+    # low-cost
+    {"name": "JetSmart",  "base_price": 68_000,  "duration": 50,  "stops": 0},
+    {"name": "Wingo",     "base_price": 79_000,  "duration": 55,  "stops": 0},
+    # full service
+    {"name": "Avianca",   "base_price": 88_000,  "duration": 50,  "stops": 0},
+    {"name": "LATAM",     "base_price": 94_000,  "duration": 60,  "stops": 0},
+    # regionales
+    {"name": "EasyFly",   "base_price": 65_000,  "duration": 75,  "stops": 1},
+    {"name": "Satena",    "base_price": 59_000,  "duration": 90,  "stops": 1},
+]
+
+# ── Aerolíneas internacionales desde/hacia Colombia ───────────────────────────
+# Precios en COP (referencia 2026: 1 USD ≈ 4.200 COP).
+# Los precios varían mucho según destino; estos son rangos base de ejemplo.
+INTERNATIONAL_AIRLINES = [
+    # Low-cost USA (operan rutas Colombia → Florida / Este USA)
+    {"name": "Spirit",        "base_price": 1_260_000, "duration": 185, "stops": 0},
+    {"name": "Frontier",      "base_price": 1_350_000, "duration": 200, "stops": 1},
+    {"name": "JetBlue",       "base_price": 1_400_000, "duration": 190, "stops": 0},
+    # Full service USA
+    {"name": "American",      "base_price": 1_680_000, "duration": 185, "stops": 0},
+    {"name": "Delta",         "base_price": 1_720_000, "duration": 190, "stops": 0},
+    {"name": "United",        "base_price": 1_700_000, "duration": 195, "stops": 0},
+    # Regional/Latinoamérica
+    {"name": "Copa Airlines", "base_price": 1_050_000, "duration": 110, "stops": 1},
+    {"name": "Aeromexico",    "base_price": 1_150_000, "duration": 260, "stops": 1},
+    {"name": "Avianca",       "base_price": 1_400_000, "duration": 175, "stops": 0},
+    {"name": "LATAM",         "base_price": 1_500_000, "duration": 180, "stops": 0},
+    # Europa
+    {"name": "Iberia",        "base_price": 2_940_000, "duration": 600, "stops": 1},
+    {"name": "Air France",    "base_price": 3_360_000, "duration": 660, "stops": 1},
+    {"name": "Air Europa",    "base_price": 2_800_000, "duration": 580, "stops": 1},
+]
+
 
 class ScraperService:
     def __init__(self):
@@ -31,7 +78,7 @@ class ScraperService:
         # Fallback to mock data (for MVP)
         if self.mock_data:
             logger.info("Using mock data for MVP")
-            return self._mock_flights(origin, destination)
+            return self._mock_flights(origin, destination, departure_date)
 
         logger.warning("No flights found from any source")
         return []
@@ -59,31 +106,53 @@ class ScraperService:
             logger.error(f"Amadeus scraper error: {e}")
             return None
 
-    def _mock_flights(self, origin: str, destination: str) -> List[dict]:
-        """Return mock flight data for MVP testing"""
+    def _mock_flights(self, origin: str, destination: str, departure_date: str = "2026-06-15") -> List[dict]:
+        """
+        Retorna vuelos simulados para pruebas.
 
-        now = datetime.utcnow()
-        # Aerolíneas que operan rutas domésticas en Colombia
-        mock_airlines = [
-            {"name": "JetSmart",  "base_price": 68000,  "duration": 50,  "stops": 0},
-            {"name": "Viva Air",  "base_price": 72000,  "duration": 45,  "stops": 0},
-            {"name": "Wingo",     "base_price": 79000,  "duration": 55,  "stops": 0},
-            {"name": "Avianca",   "base_price": 88000,  "duration": 50,  "stops": 0},
-            {"name": "LATAM",     "base_price": 94000,  "duration": 60,  "stops": 1},
-        ]
+        Lógica de selección de aerolíneas:
+        - Si AMBOS aeropuertos son colombianos → aerolíneas domésticas
+        - Si al menos uno está fuera de Colombia → aerolíneas internacionales
+
+        Los precios varían ±15% en cada consulta para simular cambios reales.
+        """
+        is_domestic = (
+            origin.upper() in COLOMBIAN_AIRPORTS
+            and destination.upper() in COLOMBIAN_AIRPORTS
+        )
+        pool = DOMESTIC_AIRLINES if is_domestic else INTERNATIONAL_AIRLINES
+
+        # Parsear fecha de salida
+        try:
+            base_date = datetime.fromisoformat(departure_date)
+        except ValueError:
+            base_date = datetime.utcnow()
+
         flights = []
+        for i, airline in enumerate(pool):
+            # Distribuir horarios a lo largo del día: 05:30, 07:00, 09:15, ...
+            dep_minutes_offset = (i * 135 + 30) % (16 * 60)  # entre 00:30 y 16:30
+            dep_dt = base_date.replace(hour=0, minute=0, second=0) + timedelta(minutes=300 + dep_minutes_offset)
+            arr_dt = dep_dt + timedelta(minutes=airline["duration"])
 
-        for i, airline in enumerate(mock_airlines):
+            # Variación de precio ±15% para simular cambios de mercado
+            variance = random.uniform(0.85, 1.15)
+            price = round(airline["base_price"] * variance, -2)  # redondear a centenas
+
             flights.append({
                 "airline": airline["name"],
-                "departure_time": f"2026-06-15T{7 + i:02d}:45:00",
-                "arrival_time": f"2026-06-15T{8 + i:02d}:{35 + (i * 5) % 60:02d}:00",
+                "departure_time": dep_dt.strftime("%Y-%m-%dT%H:%M:%S"),
+                "arrival_time": arr_dt.strftime("%Y-%m-%dT%H:%M:%S"),
                 "stops": airline["stops"],
                 "duration_minutes": airline["duration"],
-                "price": airline["base_price"],
+                "price": float(price),
                 "currency": "COP",
             })
 
+        logger.info(
+            f"Mock: {'doméstica' if is_domestic else 'internacional'} "
+            f"{origin}→{destination} — {len(flights)} aerolíneas"
+        )
         return flights
 
     async def get_flight_urls(self, origin: str, destination: str, departure_date: str) -> dict:
@@ -94,7 +163,9 @@ class ScraperService:
             "aviasales": f"https://www.aviasales.com/?marker=227&currency=COP&origin={origin}&destination={destination}&departure_date={departure_date}",
             "jetsmart": f"https://jetsmart.com/co/es/vuelos/{origin.lower()}/{destination.lower()}/{departure_date}/",
             "wingo": f"https://www.wingo.com/es/vuelos/{origin}/{destination}/{departure_date}/",
+            "copa": f"https://www.copaair.com/es/web/co/buscar-vuelos?origin={origin}&destination={destination}&departureDate={departure_date}",
         }
         return urls
+
 
 scraper_service = ScraperService()
