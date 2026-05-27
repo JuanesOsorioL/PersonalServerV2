@@ -72,4 +72,20 @@ class RedisClient:
             logger.error(f"Error deleting cache: {e}")
             return False
 
+    def set_active_flag(self) -> None:
+        """Señaliza al bot que hay búsquedas activas — el bot puede despertar el container."""
+        try:
+            self.client.set("flights:has_active_searches", "1")
+            logger.info("Redis flag: flights active")
+        except Exception as e:
+            logger.warning(f"Could not set active flag: {e}")
+
+    def clear_active_flag(self) -> None:
+        """Limpia el flag cuando no quedan búsquedas activas."""
+        try:
+            self.client.delete("flights:has_active_searches")
+            logger.info("Redis flag: flights cleared")
+        except Exception as e:
+            logger.warning(f"Could not clear active flag: {e}")
+
 redis_client = RedisClient()

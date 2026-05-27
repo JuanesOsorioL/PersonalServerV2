@@ -108,6 +108,17 @@ interface PendingConfirmation {
   barcodeOptions?: [string | null, string | null];
 }
 
+interface FlightConversationState {
+  step: "origin" | "destination" | "departure" | "return" | "confirm";
+  origin?: string;
+  originDisplay?: string;
+  destination?: string;
+  destinationDisplay?: string;
+  departure?: string;
+  returnDate?: string;
+  startedAt: number;
+}
+
 function extractableToEditable(r: PriceExtractResponse): EditableData {
   return {
     store: r.store,
@@ -308,8 +319,59 @@ class WhatsAppHandler {
   private shoppingListMode: Map<string, string[]> = new Map();
   private promoCheckStarted = false;
   private flightsListenerStarted = false;
-  private userMode = new Map<string, "agent" | "supermercado">();
+  private userMode = new Map<string, "agent" | "supermercado" | "vuelos">();
   private flightsDeleteConfirm = new Map<string, boolean>();
+  private flightConvState = new Map<string, FlightConversationState>();
+  private FLIGHTS_CONTAINER: string = process.env.FLIGHTS_CONTAINER || "flights-backend";
+  private flightScrapingStarted = false;
+  private readonly FLIGHT_CONV_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutos
+
+  private readonly CITY_TO_IATA: Record<string, string> = {
+    // Colombia
+    "medellin": "MDE", "medellín": "MDE", "mde": "MDE",
+    "bogota": "BOG", "bogotá": "BOG", "bog": "BOG",
+    "cartagena": "CTG", "ctg": "CTG",
+    "cali": "CLO", "clo": "CLO",
+    "barranquilla": "BAQ", "baq": "BAQ",
+    "bucaramanga": "BGA", "bga": "BGA",
+    "pereira": "PEI", "pei": "PEI",
+    "san andres": "ADZ", "san andrés": "ADZ", "adz": "ADZ",
+    "cucuta": "CUC", "cúcuta": "CUC", "cuc": "CUC",
+    "manizales": "MZL", "mzl": "MZL",
+    "armenia": "AXM", "axm": "AXM",
+    "pasto": "PSO", "pso": "PSO",
+    "neiva": "NVA", "nva": "NVA",
+    "santa marta": "SMR", "smr": "SMR",
+    "monteria": "MTR", "montería": "MTR", "mtr": "MTR",
+    "villavicencio": "VVC", "vvc": "VVC",
+    "ibague": "IBE", "ibagué": "IBE", "ibe": "IBE",
+    "leticia": "LET", "let": "LET",
+    "riohacha": "RCH", "rch": "RCH",
+    "valledupar": "VUP", "vup": "VUP",
+    // Internacional frecuente
+    "miami": "MIA", "mia": "MIA",
+    "cancun": "CUN", "cancún": "CUN", "cun": "CUN",
+    "madrid": "MAD", "mad": "MAD",
+    "lima": "LIM", "lim": "LIM",
+    "buenos aires": "EZE", "eze": "EZE",
+    "mexico": "MEX", "méxico": "MEX", "ciudad de mexico": "MEX", "ciudad de méxico": "MEX", "mex": "MEX",
+    "new york": "JFK", "nueva york": "JFK", "jfk": "JFK",
+    "panama": "PTY", "panamá": "PTY", "pty": "PTY",
+    "quito": "UIO", "uio": "UIO",
+    "guayaquil": "GYE", "gye": "GYE",
+    "orlando": "MCO", "mco": "MCO",
+    "new york jfk": "JFK", "nueva york jfk": "JFK",
+    "new york ewr": "EWR", "ewr": "EWR",
+    "fort lauderdale": "FLL", "fll": "FLL",
+    "barcelona": "BCN", "bcn": "BCN",
+    "paris": "CDG", "cdg": "CDG",
+    "amsterdam": "AMS", "ams": "AMS",
+    "london": "LHR", "londres": "LHR", "lhr": "LHR",
+    "toronto": "YYZ", "yyz": "YYZ",
+    "sao paulo": "GRU", "são paulo": "GRU", "gru": "GRU",
+    "santiago": "SCL", "scl": "SCL",
+    "caracas": "CCS", "ccs": "CCS",
+  };
 
   constructor() {
     this.saveCreds = async () => {};
@@ -352,11 +414,12 @@ class WhatsAppHandler {
   // DOCKER API (encender/apagar supermercado-backend)
   // ═══════════════════════════════════════════════════════════════
 
-  private async dockerAction(action: "start" | "stop"): Promise<void> {
+  private async dockerAction(action: "start" | "stop", container?: string): Promise<void> {
+    const target = container ?? this.SUPERMERCADO_CONTAINER;
     await axios({
       method: "post",
       socketPath: "/var/run/docker.sock",
-      url: `http://unix/containers/${this.SUPERMERCADO_CONTAINER}/${action}`,
+      url: `http://unix/containers/${target}/${action}`,
       timeout: 10000,
     }).catch(() => {});
   }
@@ -1710,6 +1773,7 @@ class WhatsAppHandler {
         const rawText = (msg.message.conversation || msg.message.extendedTextMessage?.text || "").trim();
         const rawLower = rawText.toLowerCase();
 
+        // ── SUPERMERCADO ─────────────────────────────────────────────
         if (mode === "agent" && rawLower === "supermercado") {
           await this.sock.sendMessage(jid, { text: "🛒 Encendiendo supermercado, espera ~15s..." });
           await this.dockerAction("start");
@@ -1727,10 +1791,69 @@ class WhatsAppHandler {
           continue;
         }
 
+        // ── VUELOS: activación ────────────────────────────────────────
+        if (mode === "agent" && rawLower === "vuelos") {
+          await this.sock.sendMessage(jid, { text: "✈️ Activando modo vuelos, espera..." });
+          await this.dockerAction("start", this.FLIGHTS_CONTAINER);
+          await new Promise(r => setTimeout(r, 4000));
+          this.userMode.set(jid, "vuelos");
+
+          let searches: any[] = [];
+          try {
+            const r = await axios.get(`${this.FLIGHTS_BACKEND_URL}/api/flights/search`, {
+              params: { user_id: jid },
+            });
+            searches = r.data as any[];
+          } catch {}
+
+          if (searches.length > 0) {
+            const lines = [`✈️ *MODO VUELOS ACTIVADO*\n`, `📋 *Búsquedas activas (${searches.length}):*\n`];
+            searches.forEach((s: any) => {
+              lines.push(`• #${s.id}: ${s.origin} → ${s.destination}`);
+              lines.push(`  ${s.departure_date} → ${s.return_date}`);
+            });
+            lines.push("");
+            lines.push(this.vuelosHelpText());
+            await this.sock.sendMessage(jid, { text: lines.join("\n") });
+          } else {
+            await this.startFlightConversation(jid);
+          }
+          continue;
+        }
+
+        // ── VUELOS: salida ────────────────────────────────────────────
+        if (mode === "vuelos" && rawLower === "salir vuelos") {
+          this.flightConvState.delete(jid);
+          this.userMode.set(jid, "agent");
+          await this.sock.sendMessage(jid, { text: "🤖 Modo asistente activado." });
+          const anyOtherInVuelos = [...this.userMode.entries()]
+            .some(([k, v]) => k !== jid && v === "vuelos");
+          if (!anyOtherInVuelos) {
+            await this.dockerAction("stop", this.FLIGHTS_CONTAINER);
+          }
+          continue;
+        }
+
+        // ── VUELOS: routing ───────────────────────────────────────────
+        if (mode === "vuelos") {
+          // 1. Conversación activa tiene prioridad
+          if (await this.handleFlightConversation(jid, rawText, rawLower)) continue;
+          // 2. "nueva busqueda" inicia flujo guiado
+          if (["nueva busqueda", "nueva búsqueda", "buscar", "nueva"].includes(rawLower)) {
+            await this.startFlightConversation(jid);
+            continue;
+          }
+          // 3. Comandos de vuelos (con o sin /)
+          if (await this.handleFlightCommand(jid, rawText, rawLower, true)) continue;
+          // 4. Fallback: mostrar ayuda
+          await this.sock.sendMessage(jid, { text: this.vuelosHelpText() });
+          continue;
+        }
+
+        // ── AGENT ─────────────────────────────────────────────────────
         if (mode === "agent") {
-          // ── VUELOS COMMANDS ────────────────────────────────────
+          // Comandos de vuelos en modo agente (requieren / salvo triggers naturales)
           if (await this.handleFlightCommand(jid, rawText, rawLower)) continue;
-          // ── END VUELOS COMMANDS ────────────────────────────────
 
           if (rawText.trim()) {
             try {
@@ -1811,6 +1934,7 @@ class WhatsAppHandler {
         this.flightsListenerStarted = true;
         this.startFlightNotificationsListener();
       }
+      this.scheduleFlightsScraping(); // guard inside; safe to call on every reconnect
     }
     if (connection === "close") await this.onConnectionUpdateClose(lastDisconnect);
   }
@@ -1866,61 +1990,7 @@ class WhatsAppHandler {
 
   private parseFlightRequest(text: string): { origin: string; destination: string; departure: string; returnDate: string } | null {
 
-    // ── 1. Mapa ciudad → IATA ──────────────────────────────────────
-    const cityToIATA: Record<string, string> = {
-      // Colombia
-      "medellin": "MDE", "medellín": "MDE", "mde": "MDE",
-      "bogota": "BOG", "bogotá": "BOG", "bog": "BOG",
-      "cartagena": "CTG", "ctg": "CTG",
-      "cali": "CLO", "clo": "CLO",
-      "barranquilla": "BAQ", "baq": "BAQ",
-      "bucaramanga": "BGA", "bga": "BGA",
-      "pereira": "PEI", "pei": "PEI",
-      "san andres": "ADZ", "san andrés": "ADZ", "adz": "ADZ",
-      "cucuta": "CUC", "cúcuta": "CUC", "cuc": "CUC",
-      "manizales": "MZL", "mzl": "MZL",
-      "armenia": "AXM", "axm": "AXM",
-      "pasto": "PSO", "pso": "PSO",
-      "neiva": "NVA", "nva": "NVA",
-      "santa marta": "SMR", "smr": "SMR",
-      "monteria": "MTR", "montería": "MTR", "mtr": "MTR",
-      "villavicencio": "VVC", "vvc": "VVC",
-      "ibague": "IBE", "ibagué": "IBE", "ibe": "IBE",
-      "leticia": "LET", "let": "LET",
-      "riohacha": "RCH", "rch": "RCH",
-      "valledupar": "VUP", "vup": "VUP",
-      // Internacional frecuente
-      "miami": "MIA", "mia": "MIA",
-      "cancun": "CUN", "cancún": "CUN", "cun": "CUN",
-      "madrid": "MAD", "mad": "MAD",
-      "lima": "LIM", "lim": "LIM",
-      "buenos aires": "EZE", "eze": "EZE",
-      "mexico": "MEX", "méxico": "MEX", "ciudad de mexico": "MEX", "ciudad de méxico": "MEX", "mex": "MEX",
-      "new york": "JFK", "nueva york": "JFK", "jfk": "JFK",
-      "panama": "PTY", "panamá": "PTY", "pty": "PTY",
-      "quito": "UIO", "uio": "UIO",
-      "guayaquil": "GYE", "gye": "GYE",
-    };
-
-    const normalize = (s: string) =>
-      s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
-
-    const resolveCity = (name: string): string | null => {
-      const n = normalize(name.trim());
-      // Búsqueda exacta normalizada
-      for (const [k, v] of Object.entries(cityToIATA)) {
-        if (normalize(k) === n) return v;
-      }
-      // Búsqueda parcial
-      for (const [k, v] of Object.entries(cityToIATA)) {
-        if (n.includes(normalize(k)) || normalize(k).includes(n)) return v;
-      }
-      // Si ya es un código IATA de 3 letras → devolver en mayúsculas
-      if (/^[a-z]{3}$/i.test(n)) return n.toUpperCase();
-      return null;
-    };
-
-    // ── 2. Extraer fechas ──────────────────────────────────────────
+    // ── 1. Extraer fechas ──────────────────────────────────────────
     const monthMap: Record<string, string> = {
       enero: "01", febrero: "02", marzo: "03", abril: "04",
       mayo: "05", junio: "06", julio: "07", agosto: "08",
@@ -1952,12 +2022,12 @@ class WhatsAppHandler {
     // Patrón "de [ciudad/IATA] a [ciudad/IATA]"
     // Nota: NO incluir \s en la clase de caracteres — rompe el parser cuando hay
     // palabras de fecha después (ej: "cartagena del 5 junio" se captura entero).
-    // La búsqueda parcial en resolveCity maneja ciudades de 2 palabras (ej: "santa"→SMR).
+    // La búsqueda parcial en resolveCityToIATA maneja ciudades de 2 palabras (ej: "santa"→SMR).
     const cityRe = /(?:de|desde)\s+([\wÀ-ɏ]{2,25})\s+(?:a|hasta|hacia)\s+([\wÀ-ɏ]{2,25})/i;
     const cityMatch = text.match(cityRe);
     if (cityMatch) {
-      origin = resolveCity(cityMatch[1]);
-      destination = resolveCity(cityMatch[2]);
+      origin = this.resolveCityToIATA(cityMatch[1]);
+      destination = this.resolveCityToIATA(cityMatch[2]);
     }
 
     // Si no hubo match de ciudades, intentar códigos IATA directos
@@ -2020,56 +2090,45 @@ class WhatsAppHandler {
     }
 
     lines.push(`\n⏰ Actualización: ${new Date().toLocaleTimeString("es-CO")}`);
-    lines.push(`💡 Escribe */historial_vuelos ${search.search_id}* para ver historial`);
-    lines.push(`🗑 Escribe */limpiar_vuelo ${search.search_id}* para borrar esta búsqueda`);
+    lines.push(`💡 *historial_vuelos ${search.search_id}* — ver historial de precios`);
+    lines.push(`🗑 *limpiar_vuelo ${search.search_id}* — borrar esta búsqueda`);
 
     return lines.join("\n");
   }
 
-  async handleFlightCommand(jid: string, rawText: string, rawLower: string): Promise<boolean> {
-    // ── SEARCH: "buscar vuelos" ─────────────────────────────
+  async handleFlightCommand(jid: string, rawText: string, rawLower: string, inVuelosMode = false): Promise<boolean> {
+    // cmdActive: non-search commands require / in agent mode; vuelos mode accepts both
+    const hasSlash = rawLower.startsWith("/");
+    const cmdText = hasSlash ? rawLower.slice(1) : rawLower;
+    const cmdActive = hasSlash || inVuelosMode;
+
+    // ── SEARCH: "buscar vuelos" / "busca vuelos" ─────────────────────────
     const flightTriggers = ["buscar vuelo", "busca vuelo", "busca vuelos", "buscar vuelos", "vuelos de ", "vuelo de "];
     if (flightTriggers.some(t => rawLower.startsWith(t))) {
       const parsed = this.parseFlightRequest(rawText);
       if (!parsed) {
-        await this.sock.sendMessage(jid, {
-          text: "✈️ No pude entender la búsqueda. Usa el formato:\n\n*busca vuelos MDE CTG 2026-06-05 2026-06-07*\n\no en español:\n*busca vuelos de Medellín a Cartagena del 5 de junio al 7 de junio*",
-        });
+        if (inVuelosMode) {
+          await this.startFlightConversation(jid);
+        } else {
+          await this.sock.sendMessage(jid, {
+            text: "✈️ No pude entender la búsqueda. Usa el formato:\n\n*busca vuelos MDE CTG 2026-06-05 2026-06-07*\n\no en español:\n*busca vuelos de Medellín a Cartagena del 5 de junio al 7 de junio*",
+          });
+        }
         return true;
       }
-
-      await this.sock.sendMessage(jid, {
-        text: `✈️ Iniciando búsqueda...\n📍 ${parsed.origin} → ${parsed.destination}\n📅 ${parsed.departure} → ${parsed.returnDate}`,
-      });
-
-      try {
-        const res = await axios.post(`${this.FLIGHTS_BACKEND_URL}/api/flights/search`, {
-          user_id: jid,
-          origin: parsed.origin,
-          destination: parsed.destination,
-          departure_date: parsed.departure,
-          return_date: parsed.returnDate,
-        });
-
-        const searchId = res.data.search_id;
-        const found = res.data.found || 0;
-        let msg = `✅ Búsqueda #${searchId} creada. Encontrados: *${found} vuelos*.\n`;
-        if (res.data.cheapest) {
-          const c = res.data.cheapest;
-          msg += `\n💰 Más barato ahora: *${c.airline}* $${c.price?.toLocaleString?.() || c.price}`;
-        }
-        msg += `\n\n🔄 El sistema buscará automáticamente a las 2, 5, 8, 11, 14, 17, 20 y 23h.`;
-        msg += `\n\n📊 Ver resultados: */ver_vuelos ${searchId}*`;
-        await this.sock.sendMessage(jid, { text: msg });
-      } catch (err: any) {
-        const detail = err?.response?.data?.detail || err?.message || "Error desconocido";
-        await this.sock.sendMessage(jid, { text: `❌ Error al buscar vuelos: ${detail}` });
-      }
+      await this.executeFlightSearch(
+        jid,
+        parsed.origin, parsed.origin,
+        parsed.destination, parsed.destination,
+        parsed.departure, parsed.returnDate,
+      );
       return true;
     }
 
-    // ── VIEW RESULTS: "/ver_vuelos 42" ─────────────────────
-    const verMatch = rawLower.match(/^\/ver_vuelos\s+(\d+)$/);
+    if (!cmdActive) return false;
+
+    // ── VIEW RESULTS: "ver_vuelos 42" / "/ver_vuelos 42" ─────────────────
+    const verMatch = cmdText.match(/^ver_vuelos\s+(\d+)$/);
     if (verMatch) {
       const searchId = verMatch[1];
       try {
@@ -2081,8 +2140,8 @@ class WhatsAppHandler {
       return true;
     }
 
-    // ── HISTORY: "/historial_vuelos 42" ─────────────────────
-    const histMatch = rawLower.match(/^\/historial_vuelos\s+(\d+)$/);
+    // ── HISTORY: "historial_vuelos 42" / "/historial_vuelos 42" ──────────
+    const histMatch = cmdText.match(/^historial_vuelos\s+(\d+)$/);
     if (histMatch) {
       const searchId = histMatch[1];
       try {
@@ -2092,7 +2151,6 @@ class WhatsAppHandler {
           await this.sock.sendMessage(jid, { text: `📊 Sin recomendados aún para búsqueda #${searchId}.` });
           return true;
         }
-
         const lines = [`📈 *HISTORIAL DE PRECIOS - Búsqueda #${searchId}*\n`];
         recs.forEach((r: any) => {
           lines.push(`${r.rank_position}. *${r.airline}* (Score: ${r.score?.toFixed(1)})`);
@@ -2101,7 +2159,6 @@ class WhatsAppHandler {
           });
           lines.push("");
         });
-
         await this.sock.sendMessage(jid, { text: lines.join("\n") });
       } catch {
         await this.sock.sendMessage(jid, { text: `❌ Error obteniendo historial #${searchId}.` });
@@ -2109,24 +2166,24 @@ class WhatsAppHandler {
       return true;
     }
 
-    // ── LIST SEARCHES: "/mis_vuelos" ───────────────────────
-    if (rawLower === "/mis_vuelos") {
+    // ── LIST SEARCHES: "mis_vuelos" / "/mis_vuelos" ───────────────────────
+    if (cmdText === "mis_vuelos") {
       try {
         const res = await axios.get(`${this.FLIGHTS_BACKEND_URL}/api/flights/search`, {
           params: { user_id: jid },
         });
         const searches: any[] = res.data || [];
         if (!searches.length) {
-          await this.sock.sendMessage(jid, { text: "✈️ No tienes búsquedas activas." });
+          await this.sock.sendMessage(jid, {
+            text: "✈️ No tienes búsquedas activas.\n\nEscribe *nueva busqueda* para iniciar una.",
+          });
           return true;
         }
-
         const lines = [`✈️ *TUS BÚSQUEDAS ACTIVAS (${searches.length}):*\n`];
         searches.forEach((s: any) => {
           lines.push(`• #${s.id}: ${s.origin} → ${s.destination} (${s.departure_date} - ${s.return_date})`);
-          lines.push(`  Ver: */ver_vuelos ${s.id}* | Borrar: */limpiar_vuelo ${s.id}*`);
+          lines.push(`  Ver: *ver_vuelos ${s.id}* | Borrar: *limpiar_vuelo ${s.id}*`);
         });
-
         await this.sock.sendMessage(jid, { text: lines.join("\n") });
       } catch {
         await this.sock.sendMessage(jid, { text: "❌ Error listando búsquedas." });
@@ -2134,14 +2191,14 @@ class WhatsAppHandler {
       return true;
     }
 
-    // ── DELETE SINGLE: "/limpiar_vuelo 42" ────────────────
-    const limpiarMatch = rawLower.match(/^\/limpiar_vuelo\s+(\d+)$/);
+    // ── DELETE SINGLE: "limpiar_vuelo 42" / "/limpiar_vuelo 42" ─────────
+    const limpiarMatch = cmdText.match(/^limpiar_vuelo\s+(\d+)$/);
     if (limpiarMatch) {
       const searchId = limpiarMatch[1];
       try {
         await axios.delete(`${this.FLIGHTS_BACKEND_URL}/api/flights/search/${searchId}`);
         await this.sock.sendMessage(jid, {
-          text: `✅ Búsqueda #${searchId} eliminada. Ya puedes iniciar una nueva.\n\nIniciar búsqueda: *buscar vuelos MDE BOG 2026-06-15 2026-06-22*`,
+          text: `✅ Búsqueda #${searchId} eliminada.\n\nEscribe *nueva busqueda* para iniciar otra.`,
         });
       } catch {
         await this.sock.sendMessage(jid, { text: `❌ Error al eliminar búsqueda #${searchId}.` });
@@ -2149,17 +2206,16 @@ class WhatsAppHandler {
       return true;
     }
 
-    // ── DELETE ALL: "/reset_vuelos" ────────────────────────
-    if (rawLower === "/reset_vuelos") {
+    // ── DELETE ALL: "reset_vuelos" / "/reset_vuelos" ──────────────────────
+    if (cmdText === "reset_vuelos") {
       if (!this.flightsDeleteConfirm.get(jid)) {
         this.flightsDeleteConfirm.set(jid, true);
         await this.sock.sendMessage(jid, {
-          text: "⚠️ Esto borrará *TODAS* tus búsquedas de vuelos. Escribe */reset_vuelos* de nuevo para confirmar.",
+          text: "⚠️ Esto borrará *TODAS* tus búsquedas de vuelos. Escribe *reset_vuelos* de nuevo para confirmar.",
         });
         setTimeout(() => this.flightsDeleteConfirm.delete(jid), 30000);
         return true;
       }
-
       this.flightsDeleteConfirm.delete(jid);
       try {
         const res = await axios.delete(`${this.FLIGHTS_BACKEND_URL}/api/flights/search/all`, {
@@ -2168,6 +2224,13 @@ class WhatsAppHandler {
         await this.sock.sendMessage(jid, {
           text: `✅ ${res.data.count || 0} búsqueda(s) eliminadas. Sistema listo para nueva búsqueda.`,
         });
+        // En vuelos mode: salir a agent y apagar container
+        if (inVuelosMode) {
+          this.flightConvState.delete(jid);
+          this.userMode.set(jid, "agent");
+          await this.sock.sendMessage(jid, { text: "✈️ Sin búsquedas activas. Modo asistente activado." });
+          await this.dockerAction("stop", this.FLIGHTS_CONTAINER);
+        }
       } catch {
         await this.sock.sendMessage(jid, { text: "❌ Error al limpiar búsquedas." });
       }
@@ -2175,6 +2238,348 @@ class WhatsAppHandler {
     }
 
     return false;
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // VUELOS — HELPER METHODS (normalizer, resolver, date parser, AI)
+  // ═══════════════════════════════════════════════════════════════
+
+  private normalizeStr(s: string): string {
+    return s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+  }
+
+  private resolveCityToIATA(name: string): string | null {
+    const n = this.normalizeStr(name.trim());
+    for (const [k, v] of Object.entries(this.CITY_TO_IATA)) {
+      if (this.normalizeStr(k) === n) return v;
+    }
+    for (const [k, v] of Object.entries(this.CITY_TO_IATA)) {
+      if (n.includes(this.normalizeStr(k)) || this.normalizeStr(k).includes(n)) return v;
+    }
+    if (/^[a-z]{3}$/i.test(n)) return n.toUpperCase();
+    return null;
+  }
+
+  private parseSingleDate(text: string): string | null {
+    const iso = text.match(/(\d{4}-\d{2}-\d{2})/);
+    if (iso) return iso[1];
+    const monthMap: Record<string, string> = {
+      enero: "01", febrero: "02", marzo: "03", abril: "04",
+      mayo: "05", junio: "06", julio: "07", agosto: "08",
+      septiembre: "09", setiembre: "09", octubre: "10", noviembre: "11", diciembre: "12",
+    };
+    const mKeys = Object.keys(monthMap).join("|");
+    const m = text.match(new RegExp(`(\\d{1,2})\\s+(?:de\\s+)?(${mKeys})`, "i"));
+    if (m) {
+      const year = new Date().getFullYear();
+      return `${year}-${monthMap[m[2].toLowerCase()]}-${m[1].padStart(2, "0")}`;
+    }
+    return null;
+  }
+
+  private formatDateDisplay(iso: string): string {
+    try {
+      return new Date(iso + "T12:00:00").toLocaleDateString("es-CO", {
+        weekday: "short", day: "numeric", month: "short", year: "numeric",
+      });
+    } catch { return iso; }
+  }
+
+  private async resolveWithAI(prompt: string): Promise<string | null> {
+    try {
+      const res = await axios.post(`${this.AGENT_BACKEND_URL}/api/chat`, null, {
+        params: { message: prompt, user_id: "__flight_parser__" },
+      });
+      return (res.data.response as string)?.trim() || null;
+    } catch { return null; }
+  }
+
+  private vuelosHelpText(): string {
+    return [
+      "📖 *MODO VUELOS* — comandos disponibles:",
+      "",
+      "  *nueva busqueda* — iniciar búsqueda guiada paso a paso",
+      "  *mis_vuelos* — ver búsquedas activas",
+      "  *ver_vuelos <id>* — ver resultados",
+      "  *historial_vuelos <id>* — historial de precios",
+      "  *limpiar_vuelo <id>* — borrar una búsqueda",
+      "  *reset_vuelos* — borrar TODAS",
+      "",
+      "  *salir vuelos* — volver al asistente IA",
+    ].join("\n");
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // VUELOS — EXECUTE SEARCH (shared between direct & guided flow)
+  // ═══════════════════════════════════════════════════════════════
+
+  private async executeFlightSearch(
+    jid: string,
+    origin: string, originDisplay: string,
+    destination: string, destinationDisplay: string,
+    departure: string, returnDate: string,
+  ): Promise<void> {
+    await this.sock.sendMessage(jid, {
+      text: `🔍 Buscando vuelos *${originDisplay} (${origin})* → *${destinationDisplay} (${destination})*...`,
+    });
+    try {
+      const res = await axios.post(`${this.FLIGHTS_BACKEND_URL}/api/flights/search`, {
+        user_id: jid,
+        origin,
+        destination,
+        departure_date: departure,
+        return_date: returnDate,
+      });
+      const searchId = res.data.search_id;
+      const found = res.data.found || 0;
+      let msg = `✅ Búsqueda #${searchId} creada. *${found} vuelos* encontrados.\n`;
+      if (res.data.cheapest) {
+        const c = res.data.cheapest;
+        msg += `\n💰 Más barato: *${c.airline}* $${c.price?.toLocaleString?.() || c.price} COP`;
+      }
+      msg += `\n\n🔄 Búsquedas automáticas: 2, 5, 8, 11, 14, 17, 20 y 23h.`;
+      msg += `\n\n📊 *ver_vuelos ${searchId}* — ver todos los resultados`;
+      await this.sock.sendMessage(jid, { text: msg });
+      // Auto-entrar en modo vuelos si no estaba ya
+      if (this.userMode.get(jid) !== "vuelos") {
+        this.userMode.set(jid, "vuelos");
+        await this.sock.sendMessage(jid, {
+          text: "✈️ *Modo Vuelos activado.*\n\n" + this.vuelosHelpText(),
+        });
+      }
+    } catch (err: any) {
+      await this.sock.sendMessage(jid, {
+        text: `❌ Error al buscar vuelos: ${err?.response?.data?.detail || err.message}`,
+      });
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // VUELOS — GUIDED CONVERSATION FLOW (step machine)
+  // ═══════════════════════════════════════════════════════════════
+
+  private async startFlightConversation(jid: string): Promise<void> {
+    this.flightConvState.set(jid, { step: "origin", startedAt: Date.now() });
+    await this.sock.sendMessage(jid, {
+      text: [
+        "✈️ *Nueva búsqueda de vuelos*",
+        "",
+        "¿De qué ciudad o aeropuerto sales?",
+        "_Ej: Medellín, Bogotá, MDE, BOG, Cartagena, Miami_",
+        "",
+        "Escribe *cancelar* en cualquier momento para salir.",
+      ].join("\n"),
+    });
+  }
+
+  private async convStepCity(
+    jid: string, rawText: string,
+    state: FlightConversationState, isOrigin: boolean,
+  ): Promise<boolean> {
+    let iata = this.resolveCityToIATA(rawText);
+    if (!iata) {
+      const aiPrompt = `Responde ÚNICAMENTE el código IATA de 3 letras para el aeropuerto/ciudad: "${rawText}". Si no existe o no reconoces, responde null`;
+      const aiResp = await this.resolveWithAI(aiPrompt);
+      if (aiResp) {
+        const m = aiResp.match(/\b([A-Z]{3})\b/);
+        if (m) iata = m[1];
+      }
+    }
+    if (!iata) {
+      await this.sock.sendMessage(jid, {
+        text: `❓ No reconocí la ciudad *"${rawText}"*.\n\nIntenta con:\n• Nombre completo (Medellín, Cartagena, Miami)\n• Código IATA (MDE, CTG, MIA)\n• O escribe *cancelar* para salir`,
+      });
+      return true;
+    }
+    if (isOrigin) {
+      state.origin = iata;
+      state.originDisplay = rawText;
+      state.step = "destination";
+      this.flightConvState.set(jid, state);
+      await this.sock.sendMessage(jid, {
+        text: `✅ Origen: *${rawText}* (${iata})\n\n¿A qué ciudad vas?\n_Ej: Cartagena, CTG, Miami, Bogotá_`,
+      });
+    } else {
+      state.destination = iata;
+      state.destinationDisplay = rawText;
+      state.step = "departure";
+      this.flightConvState.set(jid, state);
+      await this.sock.sendMessage(jid, {
+        text: `✅ Destino: *${rawText}* (${iata})\n\n¿Cuándo sale el vuelo?\n_Ej: 15 de junio, 15 jun, 2026-06-15_`,
+      });
+    }
+    return true;
+  }
+
+  private async convStepDate(
+    jid: string, rawText: string,
+    state: FlightConversationState, isDeparture: boolean,
+  ): Promise<boolean> {
+    let date = this.parseSingleDate(rawText);
+    if (!date) {
+      const today = new Date().toISOString().split("T")[0];
+      const aiPrompt = `Responde ÚNICAMENTE la fecha en formato ISO YYYY-MM-DD para: "${rawText}". Hoy es ${today}. Si no puedes determinarla, responde null`;
+      const aiResp = await this.resolveWithAI(aiPrompt);
+      if (aiResp) {
+        const m = aiResp.match(/\d{4}-\d{2}-\d{2}/);
+        if (m) date = m[0];
+      }
+    }
+    if (!date) {
+      await this.sock.sendMessage(jid, {
+        text: `❓ No reconocí la fecha *"${rawText}"*.\n\nUsa:\n• Español: _15 de junio_, _15 jun_\n• ISO: _2026-06-15_\n• O escribe *cancelar*`,
+      });
+      return true;
+    }
+    const today = new Date().toISOString().split("T")[0];
+    if (isDeparture) {
+      if (date < today) {
+        await this.sock.sendMessage(jid, {
+          text: `⚠️ La fecha *${this.formatDateDisplay(date)}* ya pasó. Elige una fecha futura.`,
+        });
+        return true;
+      }
+      state.departure = date;
+      state.step = "return";
+      this.flightConvState.set(jid, state);
+      await this.sock.sendMessage(jid, {
+        text: `✅ Ida: *${this.formatDateDisplay(date)}*\n\n¿Cuándo regresas?\n_Ej: 22 de junio, 22 jun_`,
+      });
+    } else {
+      if (state.departure && date < state.departure) {
+        await this.sock.sendMessage(jid, {
+          text: `⚠️ La fecha de regreso debe ser después de la salida (${this.formatDateDisplay(state.departure)}). Intenta de nuevo.`,
+        });
+        return true;
+      }
+      state.returnDate = date;
+      state.step = "confirm";
+      this.flightConvState.set(jid, state);
+      await this.sock.sendMessage(jid, {
+        text: [
+          "📋 *Confirmando búsqueda:*",
+          "",
+          `✈️  ${state.origin} (${state.originDisplay}) → ${state.destination} (${state.destinationDisplay})`,
+          `📅 Ida:     ${this.formatDateDisplay(state.departure!)}`,
+          `📅 Regreso: ${this.formatDateDisplay(date)}`,
+          "",
+          "¿Todo correcto?",
+          "  *sí* — buscar ahora",
+          "  *no* — empezar de nuevo",
+          "  *cancelar* — salir",
+        ].join("\n"),
+      });
+    }
+    return true;
+  }
+
+  private async convStepConfirm(
+    jid: string, rawLower: string,
+    state: FlightConversationState,
+  ): Promise<boolean> {
+    const YES = ["sí", "si", "yes", "confirmar", "confirmo", "ok", "dale", "listo"];
+    const NO  = ["no", "cambiar", "editar", "volver"];
+    if (YES.includes(rawLower)) {
+      this.flightConvState.delete(jid);
+      await this.executeFlightSearch(
+        jid,
+        state.origin!, state.originDisplay!,
+        state.destination!, state.destinationDisplay!,
+        state.departure!, state.returnDate!,
+      );
+    } else if (NO.includes(rawLower)) {
+      state.step = "origin";
+      state.origin = undefined;
+      state.destination = undefined;
+      state.departure = undefined;
+      state.returnDate = undefined;
+      state.startedAt = Date.now();
+      this.flightConvState.set(jid, state);
+      await this.sock.sendMessage(jid, { text: "↩️ Empezando de nuevo.\n\n¿De qué ciudad sales?" });
+    } else {
+      await this.sock.sendMessage(jid, {
+        text: "Responde *sí* para confirmar o *no* para cambiar los datos.",
+      });
+    }
+    return true;
+  }
+
+  private async handleFlightConversation(
+    jid: string, rawText: string, rawLower: string,
+  ): Promise<boolean> {
+    const state = this.flightConvState.get(jid);
+    if (!state) return false;
+    // Timeout
+    if (Date.now() - state.startedAt > this.FLIGHT_CONV_TIMEOUT_MS) {
+      this.flightConvState.delete(jid);
+      await this.sock.sendMessage(jid, {
+        text: "⏱️ Búsqueda cancelada por inactividad. Escribe *nueva busqueda* para intentar de nuevo.",
+      });
+      return true;
+    }
+    // Cancelar
+    if (["cancelar", "cancel", "salir"].includes(rawLower)) {
+      this.flightConvState.delete(jid);
+      await this.sock.sendMessage(jid, { text: "❌ Búsqueda cancelada." });
+      return true;
+    }
+    switch (state.step) {
+      case "origin":      return this.convStepCity(jid, rawText, state, true);
+      case "destination": return this.convStepCity(jid, rawText, state, false);
+      case "departure":   return this.convStepDate(jid, rawText, state, true);
+      case "return":      return this.convStepDate(jid, rawText, state, false);
+      case "confirm":     return this.convStepConfirm(jid, rawLower, state);
+      default:            return false;
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // VUELOS — CONTAINER AUTO-MANAGEMENT (Redis flag + cron)
+  // ═══════════════════════════════════════════════════════════════
+
+  private async hasActiveFlightSearches(): Promise<boolean> {
+    const redisLib = (() => { try { return require("redis"); } catch { return null; } })();
+    if (!redisLib) return false;
+    const client = redisLib.createClient({ url: this.REDIS_URL });
+    try {
+      await client.connect();
+      const val = await client.get("flights:has_active_searches");
+      await client.disconnect();
+      return val === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  private scheduleFlightsScraping(): void {
+    if (this.flightScrapingStarted) return;
+    this.flightScrapingStarted = true;
+    try {
+      const cron = require("node-cron");
+      // Despertar el container 2 min antes del scraping (APScheduler corre a las :00)
+      cron.schedule("58 1,4,7,10,13,16,19,22 * * *", async () => {
+        const active = await this.hasActiveFlightSearches();
+        if (active) {
+          console.log("[FLIGHTS CRON] Despertando flights-backend para scraping...");
+          await this.dockerAction("start", this.FLIGHTS_CONTAINER);
+        } else {
+          console.log("[FLIGHTS CRON] Sin búsquedas activas, container no necesario.");
+        }
+      }, { timezone: "America/Bogota" });
+      // Dormir el container 15 min después del scraping si nadie está en modo vuelos
+      cron.schedule("15 2,5,8,11,14,17,20,23 * * *", async () => {
+        const anyInVuelosMode = [...this.userMode.values()].some(m => m === "vuelos");
+        if (!anyInVuelosMode) {
+          console.log("[FLIGHTS CRON] Durmiendo flights-backend...");
+          await this.dockerAction("stop", this.FLIGHTS_CONTAINER);
+        } else {
+          console.log("[FLIGHTS CRON] Usuario en modo vuelos, container permanece activo.");
+        }
+      }, { timezone: "America/Bogota" });
+      console.log("[FLIGHTS CRON] Jobs registrados: wake 1:58,4:58... | sleep 2:15,5:15...");
+    } catch {
+      console.warn("[FLIGHTS CRON] node-cron no disponible — scheduling de vuelos no activo.");
+    }
   }
 
   private startFlightNotificationsListener(): void {

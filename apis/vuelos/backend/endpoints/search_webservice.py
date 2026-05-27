@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete, and_
+from sqlalchemy import select, delete, and_, func
 from datetime import datetime, date
 import logging
 
@@ -9,6 +9,7 @@ from utils.validators import validate_flight_search
 from dto.search_request import FlightSearchRequest, FlightSearchResponse
 from models import FlightSearch, FlightResult, FlightRecommendation, PriceHistory
 from services import scraper_service, price_analyzer, notification_service
+from utils.redis_client import redis_client
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,9 @@ async def create_flight_search(
             db.add(price_history)
 
         await db.commit()
+
+        # Señalizar que hay búsquedas activas (bot puede despertar el container)
+        redis_client.set_active_flag()
 
         # Notify user
         cheapest = min(scored_flights, key=lambda x: x["price"]) if scored_flights else None
@@ -213,6 +217,13 @@ async def delete_all_searches(
         await db.execute(delete(FlightSearch).where(FlightSearch.id.in_(search_ids)))
         await db.commit()
 
+        # Limpiar flag Redis si no quedan búsquedas activas en todo el sistema
+        remaining = await db.execute(
+            select(func.count(FlightSearch.id)).where(FlightSearch.is_active == True)
+        )
+        if remaining.scalar_one() == 0:
+            redis_client.clear_active_flag()
+
         return {"message": f"All searches deleted", "count": len(search_ids)}
 
     except Exception as e:
@@ -256,6 +267,13 @@ async def delete_search(
         await db.execute(delete(FlightResult).where(FlightResult.search_id == search_id))
         await db.delete(search)
         await db.commit()
+
+        # Limpiar flag Redis si no quedan búsquedas activas en todo el sistema
+        remaining = await db.execute(
+            select(func.count(FlightSearch.id)).where(FlightSearch.is_active == True)
+        )
+        if remaining.scalar_one() == 0:
+            redis_client.clear_active_flag()
 
         return {"message": f"Search {search_id} deleted successfully"}
 

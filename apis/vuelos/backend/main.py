@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from contextlib import asynccontextmanager
 from apscheduler.schedulers.background import BackgroundScheduler
+from pytz import timezone as pytz_timezone
 import logging
 
 from utils.database import init_db, close_db
@@ -13,7 +14,7 @@ from endpoints.alerts_webservice import router as alerts_router
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-scheduler = BackgroundScheduler()
+scheduler = BackgroundScheduler(timezone=pytz_timezone("America/Bogota"))
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
