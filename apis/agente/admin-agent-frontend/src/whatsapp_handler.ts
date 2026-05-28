@@ -2091,7 +2091,8 @@ class WhatsAppHandler {
 
     lines.push(`✈️ *VUELOS: ${search.origin} → ${search.destination}*`);
     lines.push(`📅 ${search.departure_date} → ${search.return_date}`);
-    lines.push(`🔢 Total encontrados: ${search.total_found || 0}\n`);
+    lines.push(`🔢 Total encontrados: ${search.total_found || 0}`);
+    lines.push(`_⚠️ Precios estimados — el precio real aparece al abrir el link_\n`);
 
     if (recommended.length > 0) {
       lines.push("🏆 *RECOMENDADOS:*");
@@ -2116,13 +2117,13 @@ class WhatsAppHandler {
 
     if (all.length > 0) {
       lines.push(`\n📋 *TODOS LOS VUELOS (${all.length}):*`);
-      all.slice(0, 5).forEach((f: any, i: number) => {
+      all.slice(0, 8).forEach((f: any, i: number) => {
         const duration = `${Math.floor(f.duration_minutes / 60)}h ${f.duration_minutes % 60}m`;
         const stops = f.stops === 0 ? "0 esc" : `${f.stops} esc`;
         const url = f.booking_url ? `\n   🔗 ${f.booking_url}` : "";
         lines.push(`${i + 1}. *${f.airline}* $${f.price.toLocaleString()} (${stops}, ${duration})${url}`);
       });
-      if (all.length > 5) lines.push(`   ... y ${all.length - 5} más`);
+      if (all.length > 8) lines.push(`   ... y ${all.length - 8} más`);
     }
 
     lines.push(`\n⏰ Actualización: ${new Date().toLocaleTimeString("es-CO")}`);
@@ -2365,15 +2366,20 @@ class WhatsAppHandler {
         return_date: returnDate,
       });
       const searchId = res.data.search_id;
-      const found = res.data.found || 0;
-      let msg = `✅ Búsqueda #${searchId} creada. *${found} vuelos* encontrados.\n`;
-      if (res.data.cheapest) {
-        const c = res.data.cheapest;
-        msg += `\n💰 Más barato: *${c.airline}* $${c.price?.toLocaleString?.() || c.price} COP`;
+      try {
+        const resultsRes = await axios.get(`${this.FLIGHTS_BACKEND_URL}/api/flights/results/${searchId}`);
+        await this.sock.sendMessage(jid, { text: this.formatFlightResults(resultsRes.data) });
+      } catch {
+        const found = res.data.found || 0;
+        let msg = `✅ Búsqueda #${searchId} creada. *${found} vuelos* encontrados.`;
+        if (res.data.cheapest) {
+          const c = res.data.cheapest;
+          msg += `\n💰 Más barato: *${c.airline}* $${c.price?.toLocaleString?.() || c.price} COP`;
+        }
+        msg += `\n\n🔄 Búsquedas automáticas: 2, 5, 8, 11, 14, 17, 20 y 23h.`;
+        msg += `\n\n📊 *ver_vuelos ${searchId}* — ver todos los resultados`;
+        await this.sock.sendMessage(jid, { text: msg });
       }
-      msg += `\n\n🔄 Búsquedas automáticas: 2, 5, 8, 11, 14, 17, 20 y 23h.`;
-      msg += `\n\n📊 *ver_vuelos ${searchId}* — ver todos los resultados`;
-      await this.sock.sendMessage(jid, { text: msg });
       // Auto-entrar en modo vuelos si no estaba ya
       if (this.userMode.get(jid) !== "vuelos") {
         this.userMode.set(jid, "vuelos");
