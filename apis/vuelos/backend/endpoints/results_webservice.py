@@ -6,6 +6,7 @@ import logging
 
 from utils.database import get_db
 from models import FlightSearch, FlightResult, FlightRecommendation, PriceHistory
+from services.scraper_service import build_booking_url
 
 logger = logging.getLogger(__name__)
 
@@ -76,9 +77,24 @@ async def get_flight_results(
                         {"date": h.checked_at.strftime("%Y-%m-%d %H:%M"), "price": h.price}
                         for h in history
                     ],
+                    "booking_url": build_booking_url(
+                        flight.airline,
+                        search.origin, search.destination,
+                        search.departure_date.isoformat(),
+                        search.return_date.isoformat(),
+                    ),
                 })
             else:
-                all_flights_data.append({**flight_dict, "is_recommended": False})
+                all_flights_data.append({
+                    **flight_dict,
+                    "is_recommended": False,
+                    "booking_url": build_booking_url(
+                        flight.airline,
+                        search.origin, search.destination,
+                        search.departure_date.isoformat(),
+                        search.return_date.isoformat(),
+                    ),
+                })
 
         return {
             "search_id": search_id,
@@ -109,6 +125,12 @@ async def get_recommendations_history(
     """Get price history for recommended flights"""
 
     try:
+        # Get search metadata (needed for booking URLs)
+        search_result = await db.execute(
+            select(FlightSearch).where(FlightSearch.id == search_id)
+        )
+        search = search_result.scalar_one_or_none()
+
         rec_result = await db.execute(
             select(FlightRecommendation).where(
                 FlightRecommendation.search_id == search_id,
@@ -155,6 +177,13 @@ async def get_recommendations_history(
                     for h in history
                 ],
                 "history_text": f"{flight.airline} - Visto {len(history)} vez(ces):\n" + "\n".join(history_lines),
+                "booking_url": build_booking_url(
+                    flight.airline,
+                    search.origin if search else "",
+                    search.destination if search else "",
+                    search.departure_date.isoformat() if search else "",
+                    search.return_date.isoformat() if search else "",
+                ) if search else None,
             })
 
         return {"search_id": search_id, "recommendations": results_data}

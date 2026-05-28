@@ -320,7 +320,6 @@ class WhatsAppHandler {
   private promoCheckStarted = false;
   private flightsListenerStarted = false;
   private userMode = new Map<string, "agent" | "supermercado" | "vuelos">();
-  private flightsDeleteConfirm = new Map<string, boolean>();
   private flightConvState = new Map<string, FlightConversationState>();
   private FLIGHTS_CONTAINER: string = process.env.FLIGHTS_CONTAINER || "flights-backend";
   private flightScrapingStarted = false;
@@ -1795,7 +1794,7 @@ class WhatsAppHandler {
         if (mode === "agent" && rawLower === "vuelos") {
           await this.sock.sendMessage(jid, { text: "✈️ Activando modo vuelos, espera..." });
           await this.dockerAction("start", this.FLIGHTS_CONTAINER);
-          await new Promise(r => setTimeout(r, 4000));
+          await new Promise(r => setTimeout(r, 6000));
           this.userMode.set(jid, "vuelos");
 
           let searches: any[] = [];
@@ -1836,15 +1835,50 @@ class WhatsAppHandler {
 
         // ── VUELOS: routing ───────────────────────────────────────────
         if (mode === "vuelos") {
+          // Atajos numéricos (solo si no hay conversación guiada activa)
+          let rawLowerEff = rawLower;
+          if (!this.flightConvState.has(jid)) {
+            const numShortcuts: Record<string, string> = {
+              "1": "nueva busqueda",
+              "2": "mis_vuelos",
+              "0": "salir vuelos",
+              "6": "reset_vuelos",
+            };
+            if (numShortcuts[rawLower]) rawLowerEff = numShortcuts[rawLower];
+            if (rawLower === "3") {
+              await this.sock.sendMessage(jid, { text: "Escribe *ver_vuelos <id>*\n_(ej: ver_vuelos 1)_" });
+              continue;
+            }
+            if (rawLower === "4") {
+              await this.sock.sendMessage(jid, { text: "Escribe *historial_vuelos <id>*\n_(ej: historial_vuelos 1)_" });
+              continue;
+            }
+            if (rawLower === "5") {
+              await this.sock.sendMessage(jid, { text: "Escribe *limpiar_vuelo <id>*\n_(ej: limpiar_vuelo 1)_" });
+              continue;
+            }
+          }
+          // Aplicar salir vuelos si vino de atajo numérico
+          if (rawLowerEff === "salir vuelos") {
+            this.flightConvState.delete(jid);
+            this.userMode.set(jid, "agent");
+            await this.sock.sendMessage(jid, { text: "🤖 Modo asistente activado." });
+            const anyOtherInVuelos = [...this.userMode.entries()]
+              .some(([k, v]) => k !== jid && v === "vuelos");
+            if (!anyOtherInVuelos) {
+              await this.dockerAction("stop", this.FLIGHTS_CONTAINER);
+            }
+            continue;
+          }
           // 1. Conversación activa tiene prioridad
           if (await this.handleFlightConversation(jid, rawText, rawLower)) continue;
           // 2. "nueva busqueda" inicia flujo guiado
-          if (["nueva busqueda", "nueva búsqueda", "buscar", "nueva"].includes(rawLower)) {
+          if (["nueva busqueda", "nueva búsqueda", "buscar", "nueva"].includes(rawLowerEff)) {
             await this.startFlightConversation(jid);
             continue;
           }
           // 3. Comandos de vuelos (con o sin /)
-          if (await this.handleFlightCommand(jid, rawText, rawLower, true)) continue;
+          if (await this.handleFlightCommand(jid, rawText, rawLowerEff, true)) continue;
           // 4. Fallback: mostrar ayuda
           await this.sock.sendMessage(jid, { text: this.vuelosHelpText() });
           continue;
@@ -2074,6 +2108,7 @@ class WhatsAppHandler {
           const trend = diff > 0 ? `↓ $${diff.toLocaleString()}` : diff < 0 ? `↑ $${Math.abs(diff).toLocaleString()}` : "Sin cambios";
           lines.push(`   📈 Historial: $${first.price.toLocaleString()} → $${last.price.toLocaleString()} ${trend}`);
         }
+        if (f.booking_url) lines.push(`   🔗 ${f.booking_url}`);
       });
     } else {
       lines.push("⚠️ Aún no hay recomendados (el sistema está analizando)");
@@ -2084,7 +2119,8 @@ class WhatsAppHandler {
       all.slice(0, 5).forEach((f: any, i: number) => {
         const duration = `${Math.floor(f.duration_minutes / 60)}h ${f.duration_minutes % 60}m`;
         const stops = f.stops === 0 ? "0 esc" : `${f.stops} esc`;
-        lines.push(`${i + 1}. ${f.airline} $${f.price.toLocaleString()} (${stops}, ${duration})`);
+        const url = f.booking_url ? `\n   🔗 ${f.booking_url}` : "";
+        lines.push(`${i + 1}. *${f.airline}* $${f.price.toLocaleString()} (${stops}, ${duration})${url}`);
       });
       if (all.length > 5) lines.push(`   ... y ${all.length - 5} más`);
     }
@@ -2208,27 +2244,18 @@ class WhatsAppHandler {
 
     // ── DELETE ALL: "reset_vuelos" / "/reset_vuelos" ──────────────────────
     if (cmdText === "reset_vuelos") {
-      if (!this.flightsDeleteConfirm.get(jid)) {
-        this.flightsDeleteConfirm.set(jid, true);
-        await this.sock.sendMessage(jid, {
-          text: "⚠️ Esto borrará *TODAS* tus búsquedas de vuelos. Escribe *reset_vuelos* de nuevo para confirmar.",
-        });
-        setTimeout(() => this.flightsDeleteConfirm.delete(jid), 30000);
-        return true;
-      }
-      this.flightsDeleteConfirm.delete(jid);
       try {
         const res = await axios.delete(`${this.FLIGHTS_BACKEND_URL}/api/flights/search/all`, {
           params: { user_id: jid },
         });
         await this.sock.sendMessage(jid, {
-          text: `✅ ${res.data.count || 0} búsqueda(s) eliminadas. Sistema listo para nueva búsqueda.`,
+          text: `🗑 ${res.data.count || 0} búsqueda(s) eliminadas.`,
         });
         // En vuelos mode: salir a agent y apagar container
         if (inVuelosMode) {
           this.flightConvState.delete(jid);
           this.userMode.set(jid, "agent");
-          await this.sock.sendMessage(jid, { text: "✈️ Sin búsquedas activas. Modo asistente activado." });
+          await this.sock.sendMessage(jid, { text: "🤖 Modo asistente activado." });
           await this.dockerAction("stop", this.FLIGHTS_CONTAINER);
         }
       } catch {
@@ -2298,14 +2325,14 @@ class WhatsAppHandler {
     return [
       "📖 *MODO VUELOS* — comandos disponibles:",
       "",
-      "  *nueva busqueda* — iniciar búsqueda guiada paso a paso",
-      "  *mis_vuelos* — ver búsquedas activas",
-      "  *ver_vuelos <id>* — ver resultados",
-      "  *historial_vuelos <id>* — historial de precios",
-      "  *limpiar_vuelo <id>* — borrar una búsqueda",
-      "  *reset_vuelos* — borrar TODAS",
+      "1️⃣  *nueva busqueda* — iniciar búsqueda guiada paso a paso",
+      "2️⃣  *mis_vuelos* — ver búsquedas activas",
+      "3️⃣  *ver_vuelos <id>* — ver resultados",
+      "4️⃣  *historial_vuelos <id>* — historial de precios",
+      "5️⃣  *limpiar_vuelo <id>* — borrar una búsqueda",
+      "6️⃣  *reset_vuelos* — borrar TODAS",
       "",
-      "  *salir vuelos* — volver al asistente IA",
+      "0️⃣  *salir vuelos* — volver al asistente IA",
     ].join("\n");
   }
 
@@ -2319,6 +2346,13 @@ class WhatsAppHandler {
     destination: string, destinationDisplay: string,
     departure: string, returnDate: string,
   ): Promise<void> {
+    // Garantizar que el container está vivo antes de la llamada API
+    try {
+      await axios.get(`${this.FLIGHTS_BACKEND_URL}/health`, { timeout: 1500 });
+    } catch {
+      await this.dockerAction("start", this.FLIGHTS_CONTAINER);
+      await new Promise(r => setTimeout(r, 5000));
+    }
     await this.sock.sendMessage(jid, {
       text: `🔍 Buscando vuelos *${originDisplay} (${origin})* → *${destinationDisplay} (${destination})*...`,
     });
@@ -2463,10 +2497,9 @@ class WhatsAppHandler {
           `📅 Ida:     ${this.formatDateDisplay(state.departure!)}`,
           `📅 Regreso: ${this.formatDateDisplay(date)}`,
           "",
-          "¿Todo correcto?",
-          "  *sí* — buscar ahora",
-          "  *no* — empezar de nuevo",
-          "  *cancelar* — salir",
+          "1️⃣  sí — buscar ahora",
+          "2️⃣  no — empezar de nuevo",
+          "0️⃣  cancelar — salir",
         ].join("\n"),
       });
     }
@@ -2477,8 +2510,8 @@ class WhatsAppHandler {
     jid: string, rawLower: string,
     state: FlightConversationState,
   ): Promise<boolean> {
-    const YES = ["sí", "si", "yes", "confirmar", "confirmo", "ok", "dale", "listo"];
-    const NO  = ["no", "cambiar", "editar", "volver"];
+    const YES = ["sí", "si", "yes", "confirmar", "confirmo", "ok", "dale", "listo", "1"];
+    const NO  = ["no", "cambiar", "editar", "volver", "2"];
     if (YES.includes(rawLower)) {
       this.flightConvState.delete(jid);
       await this.executeFlightSearch(
@@ -2498,7 +2531,7 @@ class WhatsAppHandler {
       await this.sock.sendMessage(jid, { text: "↩️ Empezando de nuevo.\n\n¿De qué ciudad sales?" });
     } else {
       await this.sock.sendMessage(jid, {
-        text: "Responde *sí* para confirmar o *no* para cambiar los datos.",
+        text: "Responde *1* (sí), *2* (no) o *0* (cancelar).",
       });
     }
     return true;
@@ -2518,7 +2551,7 @@ class WhatsAppHandler {
       return true;
     }
     // Cancelar
-    if (["cancelar", "cancel", "salir"].includes(rawLower)) {
+    if (["cancelar", "cancel", "salir", "0"].includes(rawLower)) {
       this.flightConvState.delete(jid);
       await this.sock.sendMessage(jid, { text: "❌ Búsqueda cancelada." });
       return true;

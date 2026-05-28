@@ -53,6 +53,43 @@ INTERNATIONAL_AIRLINES = [
 ]
 
 
+def build_booking_url(airline: str, origin: str, dest: str, dep_date: str, ret_date: str) -> str:
+    """
+    Genera URL de reserva directa para cada aerolínea.
+    dep_date / ret_date en formato YYYY-MM-DD.
+    Fallback universal: Skyscanner Colombia.
+    """
+    a = airline.lower().strip()
+    o, d = origin.upper(), dest.upper()
+
+    def sky():
+        # Skyscanner Colombia usa formato YYMMDD
+        dd = dep_date.replace("-", "")[2:]   # 2026-06-15 → 260615
+        rd = ret_date.replace("-", "")[2:]
+        return f"https://www.skyscanner.com.co/vuelos/{o.lower()}/{d.lower()}/{dd}/{rd}/"
+
+    urls = {
+        "jetsmart":      f"https://booking.jetsmart.com/Select?o1={o}&d1={d}&dd1={dep_date}&r={ret_date}&s=1&a=1&c=0&i=0",
+        "wingo":         f"https://www.wingo.com/es/vuelos?origin={o}&destination={d}&departureDate={dep_date}&returnDate={ret_date}&adults=1",
+        "avianca":       f"https://www.avianca.com/co/es/booking/select-flight/choose/?from={o}&to={d}&departureDate={dep_date}&returnDate={ret_date}&adults=1",
+        "latam":         f"https://www.latamairlines.com/co/es/vuelos-baratos?origin={o}&destination={d}&outboundDate={dep_date}&returnDate={ret_date}&adt=1",
+        "easyfly":       f"https://booking.easyfly.com.co/vuelos/{o.lower()}/{d.lower()}/{dep_date}/{ret_date}/1/0/0",
+        "satena":        f"https://www.satena.com/vuelos/?origen={o}&destino={d}&ida={dep_date}&regreso={ret_date}&adultos=1",
+        "copa airlines": f"https://www.copaair.com/es/web/co/buscar-vuelos?origin={o}&destination={d}&departureDate={dep_date}&returnDate={ret_date}&adult=1",
+        "aeromexico":    f"https://aeromexico.com/es-co/vuelos?origin={o}&destination={d}&departureDate={dep_date}&returnDate={ret_date}&adults=1",
+        "spirit":        f"https://www.spirit.com/book?origin={o}&destination={d}&departDate={dep_date}&returnDate={ret_date}&numAdults=1",
+        "frontier":      f"https://www.flyfrontier.com/travel/trip-search?origin={o}&destination={d}&departDate={dep_date}&returnDate={ret_date}&adults=1&roundTrip=true",
+        "jetblue":       f"https://www.jetblue.com/flights/{o}/{d}?depart={dep_date}&return={ret_date}&pax=1",
+        "american":      f"https://www.aa.com/booking/find-flights?pax=1&adult=1&type=Roundtrip&outboundSearch.departDate={dep_date}&outboundSearch.origin={o}&outboundSearch.destination={d}&inboundSearch.departDate={ret_date}",
+        "delta":         f"https://www.delta.com/us/en/booking/step1?departure={o}&arrival={d}&departureDate={dep_date}&returnDate={ret_date}&type=roundtrip&numPassengers=1",
+        "united":        f"https://www.united.com/en/us/fsr/choose-flights?f={o}&t={d}&d={dep_date}&r={ret_date}&tt=1&sc=7&px=1&taxng=1",
+        "iberia":        f"https://www.iberia.com/co/vuelos/?departure={o}&destination={d}&departureDate={dep_date}&returnDate={ret_date}&adults=1",
+        "air france":    f"https://www.airfrance.com.co/co/es/common/searchboxtmp/search?origin={o}&destination={d}&depDate={dep_date}&retDate={ret_date}&pax=1",
+        "air europa":    f"https://www.aireuropa.com/co/es/vuelos?origin={o}&destination={d}&departure={dep_date}&return={ret_date}&adults=1",
+    }
+    return urls.get(a, sky())
+
+
 class ScraperService:
     def __init__(self):
         self.timeout = 10
@@ -78,7 +115,7 @@ class ScraperService:
         # Fallback to mock data (for MVP)
         if self.mock_data:
             logger.info("Using mock data for MVP")
-            return self._mock_flights(origin, destination, departure_date)
+            return self._mock_flights(origin, destination, departure_date, return_date)
 
         logger.warning("No flights found from any source")
         return []
@@ -106,7 +143,7 @@ class ScraperService:
             logger.error(f"Amadeus scraper error: {e}")
             return None
 
-    def _mock_flights(self, origin: str, destination: str, departure_date: str = "2026-06-15") -> List[dict]:
+    def _mock_flights(self, origin: str, destination: str, departure_date: str = "2026-06-15", return_date: str = "") -> List[dict]:
         """
         Retorna vuelos simulados para pruebas.
 
@@ -147,6 +184,10 @@ class ScraperService:
                 "duration_minutes": airline["duration"],
                 "price": float(price),
                 "currency": "COP",
+                "booking_url": build_booking_url(
+                    airline["name"], origin, destination,
+                    departure_date, return_date or departure_date,
+                ),
             })
 
         logger.info(
