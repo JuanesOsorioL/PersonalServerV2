@@ -69,12 +69,12 @@ def build_booking_url(airline: str, origin: str, dest: str, dep_date: str, ret_d
         return f"https://www.skyscanner.com.co/vuelos/{o.lower()}/{d.lower()}/{dd}/{rd}/"
 
     urls = {
-        "jetsmart":      f"https://booking.jetsmart.com/Select?o1={o}&d1={d}&dd1={dep_date}&r={ret_date}&s=1&a=1&c=0&i=0",
+        "jetsmart":      f"https://jetsmart.com/co/es/vuelos/{o.lower()}/{d.lower()}/{dep_date}/",
         "wingo":         f"https://www.wingo.com/es/vuelos?origin={o}&destination={d}&departureDate={dep_date}&returnDate={ret_date}&adults=1",
-        "avianca":       f"https://www.avianca.com/co/es/booking/select-flight/choose/?from={o}&to={d}&departureDate={dep_date}&returnDate={ret_date}&adults=1",
-        "latam":         f"https://www.latamairlines.com/co/es/vuelos-baratos?origin={o}&destination={d}&outboundDate={dep_date}&returnDate={ret_date}&adt=1",
-        "easyfly":       f"https://booking.easyfly.com.co/vuelos/{o.lower()}/{d.lower()}/{dep_date}/{ret_date}/1/0/0",
-        "satena":        f"https://www.satena.com/vuelos/?origen={o}&destino={d}&ida={dep_date}&regreso={ret_date}&adultos=1",
+        "avianca":       sky(),
+        "latam":         f"https://www.latamairlines.com/co/es/vuelos?origin={o}&destination={d}&outboundDate={dep_date}&returnDate={ret_date}&adt=1&inf=0&chd=0&cabin=Y&redemption=false&trip=RT",
+        "easyfly":       sky(),
+        "satena":        sky(),
         "copa airlines": f"https://www.copaair.com/es/web/co/buscar-vuelos?origin={o}&destination={d}&departureDate={dep_date}&returnDate={ret_date}&adult=1",
         "aeromexico":    f"https://aeromexico.com/es-co/vuelos?origin={o}&destination={d}&departureDate={dep_date}&returnDate={ret_date}&adults=1",
         "spirit":        f"https://www.spirit.com/book?origin={o}&destination={d}&departDate={dep_date}&returnDate={ret_date}&numAdults=1",
