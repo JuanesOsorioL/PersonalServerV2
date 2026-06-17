@@ -6,9 +6,18 @@ FastAPI backend for tracking supermarket prices via WhatsApp images.
 from dotenv import load_dotenv
 load_dotenv()
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Security, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security.api_key import APIKeyHeader
 import uvicorn
+import os
+
+INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY", "")
+api_key_header  = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+async def verify_api_key(key: str = Security(api_key_header)):
+    if not INTERNAL_API_KEY or key != INTERNAL_API_KEY:
+        raise HTTPException(status_code=401, detail="API Key inválida o ausente")
 
 from endpoints.price_webservice import price_webservice_api_router
 from endpoints.session_webservice import session_api_router
@@ -48,9 +57,9 @@ app.add_middleware(
 # ROUTERS
 # ═══════════════════════════════════════════════════════════════
 
-app.include_router(price_webservice_api_router, tags=["Prices"])
-app.include_router(session_api_router, tags=["Sessions"])
-app.include_router(shopping_api_router, tags=["Shopping"])
+app.include_router(price_webservice_api_router, tags=["Prices"], dependencies=[Depends(verify_api_key)])
+app.include_router(session_api_router, tags=["Sessions"], dependencies=[Depends(verify_api_key)])
+app.include_router(shopping_api_router, tags=["Shopping"], dependencies=[Depends(verify_api_key)])
 
 
 # ═══════════════════════════════════════════════════════════════

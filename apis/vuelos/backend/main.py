@@ -1,5 +1,14 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Security, HTTPException, Depends
+from fastapi.security.api_key import APIKeyHeader
 from contextlib import asynccontextmanager
+import os
+
+INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY", "")
+api_key_header  = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+async def verify_api_key(key: str = Security(api_key_header)):
+    if not INTERNAL_API_KEY or key != INTERNAL_API_KEY:
+        raise HTTPException(status_code=401, detail="API Key inválida o ausente")
 from apscheduler.schedulers.background import BackgroundScheduler
 from pytz import timezone as pytz_timezone
 import logging
@@ -53,9 +62,9 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-app.include_router(search_router)
-app.include_router(results_router)
-app.include_router(alerts_router)
+app.include_router(search_router, dependencies=[Depends(verify_api_key)])
+app.include_router(results_router, dependencies=[Depends(verify_api_key)])
+app.include_router(alerts_router, dependencies=[Depends(verify_api_key)])
 
 @app.get("/health")
 async def health_check():

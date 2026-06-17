@@ -1,10 +1,22 @@
 import httpx
 import logging
 import random
+import re
+import asyncio
 from datetime import datetime, timedelta
 from typing import List, Optional
 
 logger = logging.getLogger(__name__)
+
+# ── fast-flights (scraper de Google Flights, sin API key) ─────────────────────
+# Import opcional: si la librería no está instalada o falla al importar,
+# el sistema cae automáticamente al mock sin romperse.
+try:
+    from fast_flights import FlightData, Passengers, get_flights as _ff_get_flights
+    FAST_FLIGHTS_AVAILABLE = True
+except Exception as _e:  # pragma: no cover
+    FAST_FLIGHTS_AVAILABLE = False
+    logger.warning(f"fast-flights no disponible: {_e}")
 
 # ── Aeropuertos colombianos (IATA) ────────────────────────────────────────────
 # Usados para detectar si la ruta es doméstica o internacional
@@ -90,57 +102,175 @@ def build_booking_url(airline: str, origin: str, dest: str, dep_date: str, ret_d
     return urls.get(a, sky())
 
 
+# ── Helpers de parseo para fast-flights ───────────────────────────────────────
+# Los datos de Google Flights llegan como texto humano; hay que normalizarlos.
+
+def _parse_price(price_raw) -> Optional[float]:
+    """
+    Convierte el precio de fast-flights a float (COP).
+    Ejemplos: 'COP 350,000' → 350000.0 | '$120' → 120.0 | 350000 → 350000.0
+    Retorna None si no hay dígitos (ej: 'Price unavailable').
+    """
+    if price_raw is None:
+        return None
+    if isinstance(price_raw, (int, float)):
+        return float(price_raw)
+    digits = re.sub(r"[^\d]", "", str(price_raw))
+    return float(digits) if digits else None
+
+
+def _parse_duration(duration_raw) -> int:
+    """
+    Convierte la duración a minutos.
+    Ejemplos: '1 hr 5 min' → 65 | '2 hr' → 120 | '45 min' → 45
+    """
+    if duration_raw is None:
+        return 0
+    if isinstance(duration_raw, (int, float)):
+        return int(duration_raw)
+    text = str(duration_raw).lower()
+    hours = re.search(r"(\d+)\s*hr", text)
+    mins = re.search(r"(\d+)\s*min", text)
+    total = 0
+    if hours:
+        total += int(hours.group(1)) * 60
+    if mins:
+        total += int(mins.group(1))
+    return total
+
+
+def _parse_departure_dt(departure_raw, base_date: str) -> datetime:
+    """
+    Construye un datetime de salida combinando la hora detectada con la fecha base.
+    fast-flights da algo como '10:30 AM on Wed, Jun 18'.
+    Si no se puede parsear la hora, usa las 08:00 de la fecha base.
+    """
+    try:
+        base = datetime.fromisoformat(base_date)
+    except (ValueError, TypeError):
+        base = datetime.utcnow()
+
+    if departure_raw:
+        m = re.search(r"(\d{1,2}):(\d{2})\s*(AM|PM)?", str(departure_raw), re.IGNORECASE)
+        if m:
+            hour = int(m.group(1))
+            minute = int(m.group(2))
+            meridiem = (m.group(3) or "").upper()
+            if meridiem == "PM" and hour != 12:
+                hour += 12
+            elif meridiem == "AM" and hour == 12:
+                hour = 0
+            return base.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+    return base.replace(hour=8, minute=0, second=0, microsecond=0)
+
+
 class ScraperService:
     def __init__(self):
         self.timeout = 10
-        self.mock_data = True  # Para MVP, usar datos de prueba
+        self.mock_data = True  # Fallback de emergencia si fast-flights falla
 
     async def scrape_multi_source(
         self, origin: str, destination: str, departure_date: str, return_date: str
     ) -> List[dict]:
         """Scrape flights from multiple sources with fallbacks"""
 
-        # Try Aviasales API first
-        flights = await self._aviasales_scraper(origin, destination, departure_date, return_date)
+        # Fuente principal: fast-flights (Google Flights, datos reales, sin API key)
+        flights = await self._fast_flights_scraper(origin, destination, departure_date, return_date)
         if flights:
-            logger.info(f"Found {len(flights)} flights from Aviasales")
+            logger.info(f"Found {len(flights)} flights from fast-flights (Google Flights)")
             return flights
 
-        # Fallback to Amadeus API
-        flights = await self._amadeus_scraper(origin, destination, departure_date)
-        if flights:
-            logger.info(f"Found {len(flights)} flights from Amadeus")
-            return flights
-
-        # Fallback to mock data (for MVP)
+        # Fallback de emergencia: datos simulados (si Google rompió el scraper)
         if self.mock_data:
-            logger.info("Using mock data for MVP")
+            logger.warning("fast-flights sin resultados — usando mock como respaldo")
             return self._mock_flights(origin, destination, departure_date, return_date)
 
         logger.warning("No flights found from any source")
         return []
 
-    async def _aviasales_scraper(self, origin: str, destination: str, departure_date: str, return_date: str) -> Optional[List[dict]]:
-        """Scrape from Aviasales API (free)"""
-        try:
-            async with httpx.AsyncClient() as client:
-                # Aviasales doesn't have a public free API, so we skip for MVP
-                # In production, you'd use a proxy or paid API
-                logger.info(f"Aviasales API not available for {origin}-{destination}")
-                return None
-        except Exception as e:
-            logger.error(f"Aviasales scraper error: {e}")
+    async def _fast_flights_scraper(
+        self, origin: str, destination: str, departure_date: str, return_date: str
+    ) -> Optional[List[dict]]:
+        """
+        Obtiene vuelos reales de Google Flights vía fast-flights.
+
+        - No requiere API key, registro ni tarjeta.
+        - get_flights() es síncrono → se ejecuta en un thread aparte para no
+          bloquear el event loop de FastAPI.
+        - fetch_mode='fallback' usa Playwright serverless si el HTTP directo falla.
+        - Cualquier excepción retorna None para que caiga al mock.
+        """
+        if not FAST_FLIGHTS_AVAILABLE:
             return None
 
-    async def _amadeus_scraper(self, origin: str, destination: str, departure_date: str) -> Optional[List[dict]]:
-        """Scrape from Amadeus Inspiration API (limited free tier)"""
         try:
-            # Amadeus has limited free tier, but requires authentication
-            # For MVP, we'll skip
-            logger.info(f"Amadeus API not available for MVP")
+            flight_data = [
+                FlightData(date=departure_date, from_airport=origin.upper(), to_airport=destination.upper()),
+            ]
+            trip = "one-way"
+            if return_date:
+                flight_data.append(
+                    FlightData(date=return_date, from_airport=destination.upper(), to_airport=origin.upper())
+                )
+                trip = "round-trip"
+
+            def _blocking_call():
+                return _ff_get_flights(
+                    flight_data=flight_data,
+                    trip=trip,
+                    seat="economy",
+                    passengers=Passengers(adults=1),
+                    fetch_mode="fallback",
+                )
+
+            result = await asyncio.wait_for(
+                asyncio.to_thread(_blocking_call),
+                timeout=60.0,
+            )
+
+            raw_flights = getattr(result, "flights", None) or []
+            if not raw_flights:
+                logger.info(f"fast-flights devolvió 0 vuelos para {origin}->{destination}")
+                return None
+
+            parsed: List[dict] = []
+            for f in raw_flights:
+                price = _parse_price(getattr(f, "price", None))
+                if price is None or price <= 0:
+                    continue  # descartar vuelos sin precio
+
+                airline = (getattr(f, "name", None) or "Desconocida").strip()
+                stops = int(getattr(f, "stops", 0) or 0)
+                duration_min = _parse_duration(getattr(f, "duration", None))
+                dep_dt = _parse_departure_dt(getattr(f, "departure", None), departure_date)
+                arr_dt = dep_dt + timedelta(minutes=duration_min or 60)
+
+                parsed.append({
+                    "airline": airline,
+                    "departure_time": dep_dt.strftime("%Y-%m-%dT%H:%M:%S"),
+                    "arrival_time": arr_dt.strftime("%Y-%m-%dT%H:%M:%S"),
+                    "stops": stops,
+                    "duration_minutes": duration_min or 60,
+                    "price": float(price),
+                    "currency": "COP",
+                    "booking_url": build_booking_url(
+                        airline, origin, destination,
+                        departure_date, return_date or departure_date,
+                    ),
+                })
+
+            if not parsed:
+                logger.info("fast-flights: ningún vuelo con precio válido")
+                return None
+
+            return parsed
+
+        except asyncio.TimeoutError:
+            logger.error("fast-flights: timeout (>60s) — fallback a mock")
             return None
         except Exception as e:
-            logger.error(f"Amadeus scraper error: {e}")
+            logger.error(f"fast-flights scraper error: {e} — fallback a mock")
             return None
 
     def _mock_flights(self, origin: str, destination: str, departure_date: str = "2026-06-15", return_date: str = "") -> List[dict]:

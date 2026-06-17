@@ -9,4 +9,4 @@ apscheduler==3.10.4
 pydantic==2.5.0
 python-dotenv==1.0.0
 tenacity==8.2.3
-# playwright==1.40.0  # Activar cuando se integren scrapers reales
+fast-flights==2.2

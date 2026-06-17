@@ -4,7 +4,7 @@ services:
   portainer:
     image: portainer/portainer-ce:latest
     container_name: portainer
-    restart: "no"
+    restart: unless-stopped
     ports:
       - "9000:9000"
     volumes:
@@ -17,7 +17,7 @@ services:
   npm:
     image: jc21/nginx-proxy-manager:latest
     container_name: npm
-    restart: "no"
+    restart: unless-stopped
     ports:
       - "80:80"
       - "443:443"
@@ -25,15 +25,6 @@ services:
     volumes:
       - ./datos/npm/data:/data
       - ./datos/npm/letsencrypt:/etc/letsencrypt
-    networks:
-      - red-principal
-
-  # ── Túnel Cloudflare ─────────────────────────────────
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    container_name: cloudflared
-    restart: "no"
-    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
     networks:
       - red-principal
 
@@ -54,7 +45,7 @@ services:
   uptime-kuma:
     image: louislam/uptime-kuma:latest
     container_name: uptime-kuma
-    restart: "no"
+    restart: unless-stopped
     ports:
       - "3001:3001"
     volumes:
@@ -80,7 +71,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: redis
-    restart: "no"
+    restart: unless-stopped
     command: redis-server --appendonly yes
     volumes:
       - ./datos/redis:/data
@@ -103,86 +94,6 @@ services:
       - postgres
     networks:
       - red-principal
-
-  # ── Automatización ───────────────────────────────────
-  n8n:
-    image: n8nio/n8n:latest
-    container_name: n8n
-    restart: "no"
-    ports:
-      - "5678:5678"
-    environment:
-      GENERIC_TIMEZONE: America/Bogota
-      TZ: America/Bogota
-    volumes:
-      - ./datos/n8n:/home/node/.n8n
-    networks:
-      - red-principal
-
-  # ── Domótica ─────────────────────────────────────
-  home-assistant:
-    image: ghcr.io/home-assistant/home-assistant:stable
-    container_name: home-assistant
-    ports:
-      - "8123:8123"
-    environment:
-      TZ: America/Bogota
-    volumes:
-      - ./datos/home-assistant:/config
-    networks:
-      - red-principal
-    restart: "no"
-    depends_on:
-      - postgres
-
-  # ── Gestor de Recetas ────────────────────────────
-  mealie:
-    image: ghcr.io/mealie-recipes/mealie:latest
-    container_name: mealie
-    ports:
-      - "9925:9000"
-    environment:
-      TZ: America/Bogota
-      ALLOW_SIGNUP: "true"
-      BASE_URL: "http://localhost:9925"
-      DB_ENGINE: postgresql
-      POSTGRES_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/mealie"
-      PUID: 1000
-      PGID: 1000
-    volumes:
-      - ./datos/mealie:/app/data
-    networks:
-      - red-principal
-    restart: "no"
-    depends_on:
-      - postgres
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/api/"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 40s
-
-  # ── Gestor de Contraseñas ────────────────────────
-  vaultwarden:
-    image: vaultwarden/server:latest
-    container_name: vaultwarden
-    ports:
-      - "8081:80"
-    environment:
-      DOMAIN: "http://localhost:8081"
-      ADMIN_TOKEN: "admin_token_changeme_por_algo_seguro"
-      WEBSOCKET_ENABLED: "true"
-      SIGNUPS_ALLOWED: "true"
-      LOG_LEVEL: info
-      DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/vaultwarden"
-    volumes:
-      - ./datos/vaultwarden:/data
-    networks:
-      - red-principal
-    restart: "no"
-    depends_on:
-      - postgres
 
   # ── What's Up Docker (WUD) ───────────────────────────
   wud:
@@ -218,6 +129,12 @@ services:
       - "8002:8002"
     environment:
       GROQ_API_KEY: ${GROQ_API_KEY}
+      REDIS_URL: "redis://redis:6379/0"
+      DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY}
+    depends_on:
+      - postgres
+      - redis
     networks:
       - red-principal
     restart: unless-stopped
@@ -242,6 +159,7 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
       OPENROUTER_MAX_MODELS: ${OPENROUTER_MAX_MODELS}
       GROQ_API_KEY: ${GROQ_API_KEY}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY}
     volumes:
       - ./apis/supermercado/backend/uploads:/app/uploads
     networks:
@@ -268,6 +186,7 @@ services:
       PYTHONUNBUFFERED: "1"
       DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}"
       REDIS_URL: "redis://redis:6379/0"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY}
     networks:
       - red-principal
     restart: no
@@ -298,6 +217,7 @@ services:
       REDIS_URL: "redis://redis:6379/0"
       BOT_PORT: "3002"
       WUD_NOTIFICATION_NUMBER: "${WUD_NOTIFICATION_NUMBER}"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY}
     volumes:
       - ./apis/agente/admin-agent-frontend/auth_info_baileys:/app/auth_info_baileys
       - /var/run/docker.sock:/var/run/docker.sock
@@ -311,22 +231,6 @@ services:
     restart: unless-stopped
     stdin_open: true
     tty: true
-
-
-  # ── Bloqueador de anuncios (DNS) ────────────────────
-  adguard-home:
-    image: adguard/adguardhome:latest
-    container_name: adguard-home
-    restart: no
-    ports:
-      - "5353:53/tcp"
-      - "5353:53/udp"
-      - "3004:3000/tcp"
-    volumes:
-      - ./datos/adguard-home/work:/opt/adguardhome/work
-      - ./datos/adguard-home/conf:/opt/adguardhome/conf
-    networks:
-      - red-principal
 
 
 networks:
